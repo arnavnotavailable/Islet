@@ -5,6 +5,7 @@
 **A Dynamic Island-style notch for Windows 10 & 11 — written in pure Rust + Win32/WinRT.**
 
 [![CI](https://github.com/arnavnotavailable/Islet/actions/workflows/ci.yml/badge.svg)](https://github.com/arnavnotavailable/Islet/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/arnavnotavailable/Islet)](https://github.com/arnavnotavailable/Islet/releases/latest)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 ![Language](https://img.shields.io/badge/rust-stable%20MSVC-orange)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -82,12 +83,15 @@ Native Rust + Win32/WinRT through the `windows` crate. No Electron, WebView, .NE
 
 ## Quick Start
 
+### Download (Prebuilt Binary)
+Grab the latest `islet.exe` (or the `.zip` bundle with `config.example.toml`) from [**GitHub Releases**](https://github.com/arnavnotavailable/Islet/releases/latest) — single standalone executable, no installer or runtime required. You can verify the download against the attached `SHA256SUMS.txt`.
+
 ### Prerequisites
 - **OS:** Windows 10 (build 19041+) or Windows 11
 - **Toolchain:** Rust (stable, MSVC toolchain)
 - **Build Tools:** Visual Studio Build Tools with the **Desktop development with C++** workload
 
-### Build & Run
+### Build from Source
 
 ```powershell
 git clone https://github.com/arnavnotavailable/Islet.git
