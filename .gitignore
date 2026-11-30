@@ -1,0 +1,4 @@
+/target
+*.pdb
+/packaging/*.msix
+/packaging/*.pfx

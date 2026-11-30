@@ -1,0 +1,84 @@
+# Islet configuration. Copy to %APPDATA%\Islet\config.toml.
+# Changes are picked up live; no restart needed. Invalid values fall back to defaults.
+
+[display]
+# "primary", or a 1-based monitor number in Windows' enumeration order.
+monitor = "primary"
+# If the taskbar is docked at the top: "overlay" it, or sit "below" it.
+top_taskbar = "overlay"
+
+[notch]
+# Resting capsule size in logical pixels (scaled by DPI).
+idle_width = 170
+idle_height = 32
+# Invisible area around the capsule that triggers hover and accepts drops.
+hover_zone_width = 320
+hover_zone_height = 36
+
+[behavior]
+# "hover" opens on hover; "click" opens only on click.
+expand_trigger = "hover"
+hover_delay_ms = 120
+# How long after the pointer leaves before an opened notch closes.
+collapse_delay_ms = 500
+# "system" follows Windows' animation effects setting; "on" or "off" to override.
+reduce_motion = "system"
+# Toggle pinned open. Modifiers: Win, Alt, Ctrl, Shift. "none" to disable.
+hotkey = "Win+Alt+N"
+# Hide while a fullscreen game, video or presentation covers the monitor.
+hide_in_fullscreen = true
+# Tuck the resting notch fully out of sight; it slides back when the pointer
+# touches the top middle of the screen. Alerts still show.
+auto_hide = false
+
+[appearance]
+# Frosted glass (blurs what's behind the notch) instead of pitch black.
+glass = false
+
+[startup]
+autostart = false
+
+[features]
+# Music player (Windows media sessions: Spotify, browsers, etc.).
+media = true
+# Temporary file/text tray (drop target in the notch).
+tray = true
+
+# Battery pills and low-battery alerts (silent on desktops without a battery).
+battery = true
+# Orange / green dots while the microphone / camera is in use.
+privacy = true
+
+# Claude usage widget: current session and this week, from Claude Code's logs.
+claude = true
+
+# Quick Share receiver: this PC shows up in Android (and Samsung) phones' share
+# sheets while both are on the same network. Every transfer asks first.
+share = true
+
+[claude]
+# Claude doesn't publish plan limits as token counts. Set your own to see percentages,
+# or turn on live_limits below.
+# session_limit_tokens = 5000000
+# weekly_limit_tokens = 50000000
+# Experimental and off by default: read Claude Code's login token and ask Anthropic's
+# usage endpoint for your plan's real session and weekly limits. The endpoint is
+# undocumented and may stop working; local numbers are used if it fails.
+live_limits = false
+# Show the session gauge in the resting notch.
+pin = true
+
+[battery]
+low_percent = 20
+critical_percent = 10
+
+[share]
+# Skip the Accept / Decline prompt. Anyone on your network could then put files in
+# the folder below, so leave this off unless the network is yours alone.
+auto_accept = false
+# Where received files go. Empty = your Downloads folder.
+save_dir = ""
+
+[tray]
+# How long dropped items stay: 1-30 minutes, or 0 to keep them until you clear them.
+ttl_minutes = 5
