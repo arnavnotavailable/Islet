@@ -1,230 +1,213 @@
+<div align="center">
+
 # Islet
 
-A Dynamic Island-style notch for Windows 10 (19041+) and 11. At rest it is a small black
-capsule flush with the top edge of the screen. It morphs open for live activities and
-closes again when idle.
+**A Dynamic Island-style notch for Windows 10 & 11 — written in pure Rust + Win32/WinRT.**
 
-The constraint everything else follows from: **it runs 24/7, so it must cost almost nothing.**
-Native Rust + Win32/WinRT through the `windows` crate. No Electron, WebView, .NET, XAML or Qt.
-One `.exe`, no runtime to install.
+[![CI](https://github.com/arnavnotavailable/Islet/actions/workflows/ci.yml/badge.svg)](https://github.com/arnavnotavailable/Islet/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
+![Language](https://img.shields.io/badge/rust-stable%20MSVC-orange)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+![Memory](https://img.shields.io/badge/idle%20RAM-~5%20MB-brightgreen)
+![CPU](https://img.shields.io/badge/idle%20CPU-0%25-brightgreen)
 
-## Build
+[Screenshots](#screenshots) · [Features](#features) · [Quick Start](#quick-start) · [Controls](#controls--gestures) · [Configuration](#configuration) · [Performance](#performance--architecture) · [Roadmap](#feature-status--roadmap) · [Privacy](#privacy--security)
 
-Requirements: Rust (stable, MSVC toolchain) and the Visual Studio Build Tools (C++ workload).
+<br />
+
+<img src="docs/screenshots/resting.png" alt="Islet resting capsule" width="680" />
+
+<img src="docs/screenshots/expanded.png" alt="Islet expanded music player" width="680" />
+
+</div>
+
+---
+
+Islet sits flush against the top edge of your screen as a minimal black (or frosted glass) capsule. Hover, click, drag a file onto it, start playing music, or receive a phone share and it smoothly morphs open into a live activity hub — then collapses back down to virtually zero overhead.
+
+**The constraint everything else follows from:** *it runs 24/7, so it must cost almost nothing.*
+Native Rust + Win32/WinRT through the `windows` crate. No Electron, WebView, .NET, XAML, or Qt. One standalone `.exe` (~864 KB) with no runtime to install.
+
+---
+
+## Screenshots
+
+| Quick Controls (Pitch Black) | Quick Controls (Frosted Glass) |
+| :---: | :---: |
+| ![Quick Controls](docs/screenshots/controls.png) | ![Frosted Glass Mode](docs/screenshots/glass.png) |
+
+| Drop Tray (Tempstore) | Claude Code Usage |
+| :---: | :---: |
+| ![Drop Tray](docs/screenshots/tray.png) | ![Claude Code Usage](docs/screenshots/claude.png) |
+
+---
+
+## Features
+
+### Music Player (SMTC)
+- Works with any app registered with Windows media sessions (**Spotify, Chrome/Edge, Apple Music, VLC**, etc.) — completely event-driven.
+- **Resting capsule:** Album art on the left and DWM keyframe-animated waveform bars on the right (zero CPU in Islet).
+- **Expanded player:** Album art that travels smoothly from capsule to card, scrolling track title with soft edge fades, artist name, live 30 Hz audio output meter bars, interactive seek bar, previous / play-pause / next controls, and a `1/2` session switcher when multiple apps play at once.
+- **Volume & output switcher:** Scroll the mouse wheel over the open player to adjust system volume, or switch the default audio output device directly via `IPolicyConfig`.
+
+### Quick Controls
+- **Sliders:** System volume (with quick mute) and display brightness.
+- **8 instant actions:** Toggle **Wi-Fi**, **Bluetooth**, **Windows Dark/Light mode**, and **Frosted Glass**, launch **Snipping Tool**, **Lock**, **Sleep**, or open **Config/Settings**.
+
+### Drop Tray (Tempstore)
+- Drag **files, folders, virtual files** (browser downloads, archive entries, email attachments), **images, or text** directly onto the notch — hovering with a drag immediately opens a *"Drop to hold"* target.
+- **Smart storage:** Files/folders are held by reference; virtual files stage in `%LOCALAPPDATA%\Islet\tray\` and are cleaned up on exit; text and images stay in memory (32 MB cap with oldest eviction).
+- **Expiry & actions:** Configurable 5-minute TTL (`[tray] ttl_minutes`, 1–30 or `0` to keep until cleared) with per-chip countdown rings, pinning, multi-select (`Ctrl`/`Shift`), drag-out (copy or `Shift`-move), click-to-copy, and `--hold-clipboard`.
+
+### Quick Share Receiver (Android & Samsung)
+- Receive files, links, and text directly from Android and Samsung phones' native share sheet over local Wi-Fi/Ethernet.
+- **Discoverable via mDNS:** Advertises your PC on the local network as a Quick Share target (`_FC9F5ED42C8A._tcp`) under your Windows computer name.
+- **Explicit approval first:** Pops an **Accept / Decline** pill showing the sender, payload summary, and a **4-digit verification code** matching the phone. Nothing touches disk until you accept (`[share] auto_accept = true` is available for trusted private networks).
+- **Fast & hardened:** Encrypted direct TCP transfer (AES-256-CBC via Windows CNG; ~200 MB/s loopback), safe filename sanitization, Mark-of-the-Web tagging, automatic cleanup on cancel/error, and one-click Copy / Open for received text and URLs.
+- *Limits:* Receive-only and Android-only (Apple AirDrop requires AWDL, which Windows Wi-Fi drivers do not expose); phone and PC must share a multicast-enabled network. Can be disabled with `[features] share = false`.
+
+### Claude Code Usage Widget
+- **Local-first by default (zero network):** Incrementally watches Claude Code's JSONL session logs under `%USERPROFILE%\.claude\projects` using `FindFirstChangeNotificationW`.
+- **5-hour session & 7-day weekly gauges:** Ring cards displaying token usage, percentage (when limits are configured or live-fetched), and countdown to reset.
+- **Pin to capsule:** Pin the live session gauge right into the resting notch, or turn on experimental `[claude] live_limits = true` to sync real plan utilization from `api.anthropic.com/api/oauth/usage` using Claude Code's local OAuth token.
+
+### System Alerts, Privacy Dots & Display Intelligence
+- **Priority activity manager:** Critical alerts (`low battery`, `camera`/`mic` in use) → transient alerts (`plugged in`, `unplugged`, `fully charged`) → active progress (`Quick Share`) → `music` → `tray` → `idle`. Concurrent activities display as a **split capsule** (e.g., album art + tray count).
+- **Battery alerts:** Event-driven `RegisterPowerSettingNotification` pills with charge rate or remaining time, plus red low-battery warnings at 20% and 10% with a one-click Battery Saver action (silent on desktops).
+- **Privacy indicators:** Watches Windows' `CapabilityAccessManager\ConsentStore` registry keys (`RegNotifyChangeKeyValue`) to show a **green dot for camera** and **orange dot for microphone**, a notification pill naming the app, and an **In use** tab.
+- **Fullscreen hide & auto-hide:** Automatically hides when a fullscreen game, video, or presentation covers its monitor (`ABN_FULLSCREENAPP` + WinEvent hook), and supports `[behavior] auto_hide = true` to tuck the resting pill out of sight until your cursor touches the top center edge.
+- **Frosted Glass & Reduced Motion:** Toggle `[appearance] glass = true` for a blurred acrylic-style notch backdrop, and respect Windows' *"Animation effects"* setting (or override with `reduce_motion`).
+
+---
+
+## Quick Start
+
+### Prerequisites
+- **OS:** Windows 10 (build 19041+) or Windows 11
+- **Toolchain:** Rust (stable, MSVC toolchain)
+- **Build Tools:** Visual Studio Build Tools with the **Desktop development with C++** workload
+
+### Build & Run
 
 ```powershell
-cargo build --release          # target\release\islet.exe
-cargo test                     # state machine, config parser, springs, shape rules
-cargo clippy
+git clone https://github.com/arnavnotavailable/Islet.git
+cd Islet
+
+cargo build --release          # builds target\release\islet.exe
+cargo test                     # unit + end-to-end Quick Share & state machine tests
+cargo clippy --all-targets     # lint check
 ```
 
-> On machines with little free commit memory, the `windows` crate can make rustc run out
-> of memory. `cargo build -j 1` fixes it. Dependency debug info is already disabled in
-> `Cargo.toml` for the same reason.
+> **Low-memory tip:** The `windows` crate is large. If `rustc` runs out of commit memory during linking/compilation, run `cargo build -j 1`. Dependency debug info is already disabled in `Cargo.toml`.
 
-Run it: `target\release\islet.exe`. A second launch with a flag controls the running copy:
-`--toggle`, `--expand`, `--collapse`, `--quit`.
+Launch `target\release\islet.exe`. Running it again with a flag controls the active instance over a single-instance mutex:
 
-## Using it
+| Command | Action |
+|---|---|
+| `islet.exe --toggle` | Toggle pinned open / collapsed (default if no flag is passed) |
+| `islet.exe --expand` | Open the notch |
+| `islet.exe --collapse` | Close the notch |
+| `islet.exe --tray` | Open directly to the Drop Tray view |
+| `islet.exe --controls` | Open directly to Quick Controls |
+| `islet.exe --claude` | Open directly to the Claude Code usage view |
+| `islet.exe --hold-clipboard` | Capture current clipboard contents into the Drop Tray |
+| `islet.exe --quit` | Exit the running instance |
+
+---
+
+## Controls & Gestures
 
 | Action | Result |
 |---|---|
-| Hover the notch (~120 ms) | Opens. Closes 2.5 s after the pointer leaves. |
-| Click | Pins it open. Click again, click elsewhere, or press the hotkey to close. |
-| `Win+Alt+N` | Toggles pinned open. |
-| Right-click notch or tray icon | Menu: Pause island, Quit. |
-| Left-click tray icon | Toggles open (or resumes when paused). |
+| **Hover** the notch (~120 ms) | Opens smoothly; closes 500 ms after the pointer leaves |
+| **Click** the resting notch | Pins it open; click elsewhere, click again, or press the hotkey to close |
+| **`Win+Alt+N`** | Global hotkey to toggle pinned open |
+| **Scroll / `Left`/`Right` arrows / Right-click** | Cycle between open views (Now, Music, Tray, Controls, Claude, In use) |
+| **Left-click tray icon** | Toggles the notch open (or resumes if paused) |
+| **Right-click notch or tray icon** | Context menu: Pause island, Open config, Autostart, Quit |
 
-Settings live in `%APPDATA%\Islet\config.toml` and reload live. See `config.example.toml`.
+---
 
-## Measured resource use
+## Configuration
 
-Measured with `perf/measure.ps1` on the release build: Windows 11 26200, Intel Graphics +
-RTX 5050 laptop, 1920×1200 at 125% scale, 60 Hz. "Private WS" is the private working set
-(Task Manager's Memory column). CPU is % of one core over the sampling window.
+Settings live in `%APPDATA%\Islet\config.toml` and **reload live** as soon as you save — no restart required. Copy [`config.example.toml`](config.example.toml) to get started; any omitted or invalid value falls back to defaults.
 
-### Phase 1: shell
+| Section | Key Options |
+|---|---|
+| `[display]` | `monitor` (`"primary"` or 1-based index), `top_taskbar` (`"overlay"` or `"below"`) |
+| `[notch]` | `idle_width`, `idle_height`, `hover_zone_width`, `hover_zone_height` |
+| `[behavior]` | `expand_trigger` (`"hover"`/`"click"`), `hover_delay_ms`, `collapse_delay_ms`, `hotkey`, `hide_in_fullscreen`, `auto_hide`, `reduce_motion` |
+| `[appearance]` | `glass` (`false` = pitch black, `true` = frosted blur behind the exact notch shape) |
+| `[startup]` | `autostart` (`true`/`false` — manages `HKCU\...\Run\Islet`) |
+| `[features]` | Toggle `media`, `tray`, `battery`, `privacy`, `claude`, `share` individually |
+| `[claude]` | `session_limit_tokens`, `weekly_limit_tokens`, `live_limits` (off by default), `pin` |
+| `[battery]` | `low_percent` (default `20`), `critical_percent` (default `10`) |
+| `[share]` | `auto_accept` (default `false`), `save_dir` (defaults to Downloads) |
+| `[tray]` | `ttl_minutes` (`1–30`, or `0` to keep until cleared) |
 
-| State | Private WS | Private bytes | CPU | Budget |
+---
+
+## Performance & Architecture
+
+Measured with [`perf/measure.ps1`](perf/measure.ps1) on the release build (Windows 11 26200, Intel Graphics + RTX 5050 laptop, 1920×1200 at 125% scale, 60 Hz):
+
+### Phase 1: Core Shell
+
+| State | Private WS | Private Bytes | CPU (1 core) | Budget |
 |---|---|---|---|---|
 | Idle (collapsed), after 30 s | **4.8 MB** | 9.1 MB | **0.000%** | < 15 MB, 0% |
 | Expanded (pinned) | **5.7 MB** | 10.7 MB | **0.000%** | < 30 MB |
 | Morphing open/closed continuously | 5.6 MB | 9.8 MB | **0.70%** | < 3% |
 
-Release exe: **438 KB** (budget 6 MB). Startup to visible notch: ~75–220 ms (budget 300 ms).
-12 threads at idle, almost all owned by Windows components (DirectComposition, WARP, COM).
+Startup to visible notch: **~75–220 ms** (budget 300 ms). Release binary: **~864 KB** with all current features (Quick Share, Claude usage, Tray, Media, Controls).
 
-### Phase 2: music player (measured with a browser media session playing)
+### Phase 2: Music Player (Active Browser Media Session)
 
-| State | Private WS | CPU | Budget |
+| State | Private WS | CPU (1 core) | Budget |
 |---|---|---|---|
-| Collapsed capsule (art + dancing bars) | **8.2 MB** | **0.000%** | < 15 MB |
-| Player open, live meter bars | **11.9 MB** | 0.73% | < 30 MB |
-| Morphing open/closed continuously | 12.8 MB | 2.25% (before the redraw-on-open fix) | < 3% |
+| Collapsed capsule (album art + dancing bars) | **8.2 MB** | **0.000%** | < 15 MB |
+| Player open (live 30 Hz meter bars) | **11.9 MB** | 0.73% | < 30 MB |
+| Morphing open/closed continuously | 12.8 MB | 2.25% *(pre-optimization)* | < 3% |
 
-Release exe: 531 KB.
+### How It Stays Cheap
 
-## How it stays cheap
+- **Zero-polling event loop (`MsgWaitForMultipleObjectsEx`):** No timers fire at rest. The high-resolution waitable frame timer runs only while a spring morph is in flight and is cancelled the frame it settles; the clock timer exists only while expanded.
+- **DirectComposition visual tree instead of per-frame rasterization:** Re-filling a single Direct2D notch path every frame on WARP cost **10.4%** of a core. Instead, the body is composed from pixel-snapped black fills, cached corner discs, and concave ear pieces whose composition properties are updated per frame while DWM composites on the GPU — dropping morph CPU cost to **0.7%**.
+- **WARP software rasterizer for tiny content surfaces:** Initializing a hardware D3D11 device loads the GPU vendor's user-mode driver (~28.7 MB private WS and 26 idle threads on Intel). Windows' built-in WARP rasterizer keeps idle memory at **4.8 MB** while DWM still handles GPU composition. Compare anytime with `ISLET_DEVICE=hardware`.
+- **In-place embedded fonts:** `DM Sans` and `DM Mono` are embedded in the binary and served straight from the exe image via DirectWrite's in-memory font loader without heap copies.
+- **True click-through region tracking:** The window region tracks the exact notch outline (plus the hover strip at rest), so pixels outside the notch belong natively to the windows underneath. A low-level mouse hook for outside-click dismissal is installed *only* while the notch is open.
+- **Stripped release profile:** `opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, `strip = true`, and `/OPT:REF,ICF`.
 
-- **Idle is blocked in `MsgWaitForMultipleObjectsEx`.** No timers fire at rest. The frame
-  timer (a high-resolution waitable timer) runs only while a morph is in flight and is
-  cancelled the frame it settles. The clock timer exists only while the notch is open.
-- **The morph doesn't rasterize.** The notch is a DirectComposition visual tree. The body is
-  two clipped black fills plus two antialiased corner discs and two concave "ear" pieces, all
-  pixel-snapped and overlapping by 1 px so there are no seams. A frame sets a few composition
-  properties and commits; DWM draws on the GPU. Corner discs are cached per radius (a few KB
-  each), so after the first morph no frame draws anything. View content sits on layers that
-  are drawn once and faded by changing layer opacity.
-- **Software rasterizer for the few pixels we draw.** Creating a hardware D3D11 device loads
-  the GPU vendor's user-mode driver. On the test machine that is Intel's driver and shader
-  compiler: **28.7 MB** private working set and 26 threads at idle. WARP (Windows' built-in
-  D3D11 software rasterizer) gets **4.8 MB** for the same result, because we only rasterize a
-  few small surfaces when content changes. Composition is still GPU-accelerated by DWM. Set
-  `ISLET_DEVICE=hardware` to compare.
-- **Fonts read in place.** DM Sans and DM Mono are embedded in the exe and registered through
-  DirectWrite's in-memory loader with an owner object, so DirectWrite reads them straight
-  from the exe image instead of copying them to the heap.
-- **Release profile:** `opt-level = "z"`, fat LTO, one codegen unit, `panic = "abort"`, stripped.
+---
 
-### Deviation from the original spec
+## Feature Status & Roadmap
 
-The spec asks for the notch to be drawn as a single Direct2D path every frame. That was the
-first implementation. Re-filling the path each frame cost **10.4% of a core** while animating
-on WARP, against a 3% budget. The composition-piece approach above looks identical, uses
-Direct2D only for the ears, corners and content, and costs **0.7%**. Shape rules (ear radius,
-bottom radius as a function of height) live in `src/render/shape.rs` either way.
-
-## Music player
-
-- Source: Windows media sessions (SMTC): Spotify, browsers, Apple Music, VLC, anything that
-  shows up in Windows' own media flyout. Fully event-driven: a worker thread sleeps on a
-  channel and wakes only when a session raises an event or you press a control.
-- Collapsed: album art on the left of the capsule, three bars on the right while playing.
-  The bars are looped by a DWM keyframe animation, so they cost no CPU in Islet.
-- Open: art, title (scrolls when too long, with soft edges; the scroll is also a DWM
-  animation), artist, live level bars from the output meter (30 Hz, only while open and
-  playing), seek bar with elapsed/total time (click or drag to seek), previous / play-pause /
-  next, and an output switcher.
-- Scroll the wheel over the open player to change system volume.
-- Several apps playing: a `1/2` chip on the left cycles between them.
-- Apps that don't report a timeline get no seek row, rather than a fake one.
-- **Favorite button:** the spec asks for one only when the source exposes a rating/like
-  capability. Windows' media session API exposes no rating capability for any app, so the slot
-  stays empty.
-- **Output switching** uses `IPolicyConfig`, the undocumented COM interface Windows' own
-  sound settings use. It has been stable since Windows 7 and is the only way an app can change
-  the default output device.
-
-## Tray (tempstore)
-
-A short-lived holding area. Drag anything onto the notch, leave it, drag it out later.
-
-- **Drop:** files and folders, virtual files (browser downloads, archive entries, mail
-  attachments), images and text. As soon as a drag reaches the notch it opens into a
-  "Drop to hold" target.
-- **Storage:** files and folders are held by reference. If they move or get deleted, the chip
-  shows "Missing" and can't be dragged out. Virtual files are written to
-  `%LOCALAPPDATA%\Islet\tray\` and deleted when the item goes. Text and images stay in memory
-  (32 MB total; the oldest are evicted, and the footer says when something is refused).
-- **Expiry:** 5 minutes by default (`[tray] ttl_minutes`, 1-30, or 0 to keep until cleared).
-  Each chip has a thin countdown ring that turns orange in its last quarter. Pin an item to
-  keep it. A single one-shot timer handles expiry, and only while items exist.
-- **Using items:** drag chips out to Explorer, browsers, chat apps or editors (copy by default;
-  hold Shift to move). Ctrl-click or Shift-click selects several to drag together. Click a text
-  or image chip to copy it back to the clipboard; double-click opens; right-click offers Open,
-  Reveal in Explorer, Copy, Copy path, Pin and Remove.
-- **Hold clipboard** grabs whatever is on the clipboard (files, image or text).
-- Nothing is kept across restarts. The tray folder is wiped on start and exit.
-- When music is also active, a tab header (Music / Tray) appears at the top of the open notch.
-
-Command-line controls for the running copy also include `--tray` (open on the tray) and
-`--hold-clipboard`.
-
-## Quick Share (receive)
-
-Android and Samsung phones can send files, links and text to this PC from their share sheet.
-
-- **How it appears:** while Islet runs, this PC is advertised on the local network as a
-  Quick Share target ("Everyone" visibility), under the Windows computer name.
-- **Every transfer asks first.** An Accept / Decline pill shows the sender, what they want to
-  send and a four-digit code that must match the one on the phone. Nothing is written to disk
-  before you accept. `[share] auto_accept = true` skips the prompt; leave it off on networks
-  you don't control.
-- **Where files go:** your Downloads folder (`[share] save_dir` to change), named safely
-  (path tricks and reserved Windows names are stripped, clashes become `name (1).ext`) and
-  marked as downloaded from the Internet. A cancelled or failed transfer deletes its partial file.
-- **Progress** shows on the pill with a Cancel button; text and links get Copy (and Open for
-  web links) buttons.
-- **Speed:** a direct TCP connection over the shared Wi-Fi/Ethernet, AES-256-CBC through
-  Windows CNG. Loopback measures about 200 MB/s including the simulated sender's own
-  encryption, so the network is the limit.
-- **Limits:** phone and PC must be on the same network, and the network must pass multicast
-  (guest and some campus Wi-Fi block it). Receive only, Android only: AirDrop needs Apple's
-  AWDL radio mode, which Windows Wi-Fi drivers don't expose. Sending, Bluetooth/Wi-Fi Direct
-  links without a shared network, and "Contacts only" mode are not implemented.
-- Windows Firewall asks once to allow Islet on private/public networks; the feature needs it.
-- Off switch: `[features] share = false`.
-
-## Activities and alerts
-
-The notch is a small activity manager. Priority, high to low: critical (low battery, camera
-or microphone in use) → transient (plugged in, unplugged, fully charged) → progress → music →
-tray → idle.
-
-- **Alert pills** take over the resting notch, highest priority first, then the lower one
-  resumes. Transient pills dismiss themselves after a few seconds; critical ones (low
-  battery) stay until acted on or no longer true.
-- **Split capsule:** with two activities at once, the capsule shows the primary's glyph on
-  the left and the secondary's badge on the right (for example album art + tray count).
-- **Battery:** event-driven through `RegisterPowerSettingNotification`. Pills for plugging in
-  (with charge rate when reported), unplugging (with time left), and full charge; a red
-  low-battery alert at 20% and 10% (`[battery]` in config) with a Battery saver action.
-  While low and on battery, the capsule keeps a red battery glyph. Silent on desktops.
-- **Privacy dots:** an orange dot while an app uses the microphone, a green one for the
-  camera, read from the same `CapabilityAccessManager\ConsentStore` registry data as Windows'
-  own indicator and watched with `RegNotifyChangeKeyValue`. A pill names the app when use
-  starts, and an "In use" tab lists every app using either device.
-- **Fullscreen:** the island hides while a fullscreen game, video or presentation covers its
-  monitor (`ABN_FULLSCREENAPP` plus a foreground-change hook; no polling) and comes back
-  after. `[behavior] hide_in_fullscreen` turns it off.
-- After sleep, media sessions, battery state and privacy state are re-read.
-
-## Window behaviour
-
-- Borderless, topmost, `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`: never takes focus, never shows
-  in Alt-Tab or the taskbar.
-- Per-Monitor DPI Aware v2 (embedded manifest). Re-positions on `WM_DISPLAYCHANGE`,
-  `WM_DPICHANGED`, `WM_SETTINGCHANGE` and Explorer restarts (`TaskbarCreated`, which also
-  re-adds the tray icon).
-- **Click-through:** `HTTRANSPARENT` only passes clicks to windows of the same thread, so it
-  can't make clicks reach other apps. Instead the window region tracks the notch outline
-  (plus the invisible hover zone at rest), so every pixel outside it belongs to the windows
-  underneath.
-- While open, a low-level mouse hook watches for clicks outside the notch to close it. The
-  hook is removed as soon as the notch closes.
-- Respects Windows' "Animation effects" setting (and a `reduce_motion` override): sizes snap
-  instead of morphing.
-
-## Feature status
-
-| Phase | Feature | Status |
+| Area | Status | Notes |
 |---|---|---|
-| 1 | Window, notch shape, DPI, positioning, hover/click/pin morph, click-through, tray, hotkey, config hot-reload, perf script | Done |
-| 2 | Music player (SMTC, art, seek, controls, audio bars, output switcher) | Done |
-| 3 | Tempstore (drop, TTL, drag-out, text, clipboard capture) | Done (auto-capture of every copy arrives with clipboard history in phase 5) |
-| 4 | Activity manager, battery/power, privacy dots, game-mode hide | Done |
-| 5 | Notifications (sparse MSIX), quick actions, clipboard history, per-app rules | Planned |
-| 6 | Bluetooth, network, performance alerts, timer, focus profiles, app widgets | Planned |
-| 7 | Live widgets (Claude Code usage, Admin API, custom JSON, experimental claude.ai) | Planned |
+| Core shell, DirectComposition morph, DPI, hotkey, tray icon | **Done** | Frosted Glass & Auto-hide included |
+| Music player (SMTC, art, seek, meter bars, output switcher) | **Done** | Multi-session switching supported |
+| Drop tray / Tempstore (files, virtual files, images, text, clipboard) | **Done** | Auto-capture arrives with clipboard history |
+| Quick Controls (volume, brightness, radios, dark mode, snip, lock, sleep) | **Done** | Accessible via Controls tab or `--controls` |
+| Activity manager, battery pills, camera/mic privacy dots, fullscreen hide | **Done** | Event-driven Win32/registry notifications |
+| Quick Share receiver (Android & Samsung over local network + mDNS + CNG) | **Done** | Receive-only; explicit verification pill |
+| Claude Code usage widget (local JSONL logs + opt-in live limits) | **Done** | Pin session gauge to resting capsule |
+| Windows Notifications (sparse MSIX) & quick actions | **Planned** | — |
+| Clipboard history & per-app rules | **Planned** | — |
+| Bluetooth / network / performance alerts, timers & focus profiles | **Planned** | — |
 
-## Privacy
+---
 
-No telemetry. Islet makes no outbound requests of its own; the only ones will be those made
-by live widgets you explicitly add (Phase 7). The exception is Quick Share (see above), which
-listens on the local network for transfers you then approve, and can be turned off with
-`[features] share = false`.
+## Privacy & Security
 
-## Licenses
+- **Zero telemetry:** Islet collects no analytics and makes no background phone-home requests.
+- **Local-first Claude usage:** Reads only local JSONL logs in `%USERPROFILE%\.claude\projects` by default. Outbound requests to `api.anthropic.com/api/oauth/usage` happen *only* if you explicitly enable `[claude] live_limits = true`.
+- **Local-network Quick Share:** Listens only on your local network for incoming transfers, requires interactive confirmation with a matching 4-digit code before writing anything to disk, sanitizes filenames against traversal/reserved names, marks files with Zone.Identifier (Mark-of-the-Web), and can be turned off completely with `[features] share = false`.
 
-DM Sans and DM Mono are licensed under the SIL Open Font License 1.1
-(`assets/fonts/OFL-*.txt`).
+---
+
+## Contributing & Licenses
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a Pull Request.
+
+- **Code:** Licensed under the [MIT License](LICENSE).
+- **Fonts:** DM Sans and DM Mono are licensed under the SIL Open Font License 1.1 ([OFL-DMSans.txt](assets/fonts/OFL-DMSans.txt), [OFL-DMMono.txt](assets/fonts/OFL-DMMono.txt)).
