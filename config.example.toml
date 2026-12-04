@@ -34,6 +34,8 @@ auto_hide = false
 [appearance]
 # Frosted glass (blurs what's behind the notch) instead of pitch black.
 glass = false
+# While music plays, tint the black notch toward the album art's colour.
+album_tint = false
 
 [startup]
 autostart = false

@@ -374,6 +374,8 @@ pub struct Config {
     pub claude_pin: bool,
     /// Frosted glass instead of a pitch-black notch.
     pub glass: bool,
+    /// While music plays, tint the notch toward the album art's colour.
+    pub album_tint: bool,
     /// Quick Share receiver: this PC appears in Android phones' share sheets.
     pub share: bool,
     /// Accept incoming transfers without asking. Off by default: anyone on the
@@ -413,6 +415,7 @@ impl Default for Config {
             claude_live: false,
             claude_pin: true,
             glass: false,
+            album_tint: false,
             share: true,
             share_auto_accept: false,
             share_dir: None,
@@ -489,6 +492,7 @@ impl Config {
             claude_live: t.bool("claude.live_limits").unwrap_or(d.claude_live),
             claude_pin: t.bool("claude.pin").unwrap_or(d.claude_pin),
             glass: t.bool("appearance.glass").unwrap_or(d.glass),
+            album_tint: t.bool("appearance.album_tint").unwrap_or(d.album_tint),
             share: t.bool("features.share").unwrap_or(d.share),
             share_auto_accept: t.bool("share.auto_accept").unwrap_or(d.share_auto_accept),
             share_dir: t.str("share.save_dir").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),

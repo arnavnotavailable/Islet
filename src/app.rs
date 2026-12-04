@@ -21,7 +21,7 @@ use crate::features::tempstore::{Item, Payload, Refused};
 use crate::render::anim::{smoothstep, NotchAnim, Spring};
 use crate::render::text::{self as txt, Style, Text};
 use crate::render::icons::Icon;
-use crate::render::{color, shape, Group, LayerDef, Renderer, G_COMPACT, G_OPEN};
+use crate::render::{color, shape, tint, Group, LayerDef, Renderer, G_COMPACT, G_OPEN};
 use crate::sys;
 use crate::tray::{self, Tray as TrayIcon};
 use crate::ui::views::home::Home;
@@ -73,6 +73,7 @@ pub mod remote {
     pub const DEMO_CHARGING: usize = 100;
     pub const DEMO_LOW: usize = 101;
     pub const DEMO_CAMERA: usize = 102;
+    pub const DEMO_TINT: usize = 108;
 }
 
 const TIMER_HOVER: usize = 1;
@@ -84,6 +85,9 @@ const TIMER_METER: usize = 6;
 const TIMER_TRAY: usize = 7;
 const TIMER_ALERT: usize = 8;
 const TIMER_FULLSCREEN: usize = 9;
+/// Album tint fade: runs only while the colour changes.
+const TIMER_TINT: usize = 13;
+const TINT_SECS: f32 = 0.6;
 /// Auto-hide: height (logical px) of the invisible strip at the top edge that
 /// brings the tucked notch back.
 const TUCK_ZONE_H: f32 = 4.0;
@@ -162,6 +166,11 @@ pub struct App {
     shown_alert: Option<AlertKey>,
     batt: Option<(battery::Notifications, battery::Watch)>,
     priv_watch: Option<privacy::Watcher>,
+    /// Album tint: the body colour now, and the fade it is on.
+    tint_cur: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    tint_from: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    tint_to: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    tint_t0: std::time::Instant,
     fs_watch: Option<game_mode::Watch>,
     /// Glass mode is active (the system supported it).
     glass_on: bool,
@@ -263,6 +272,10 @@ impl App {
             shown_alert: None,
             batt: None,
             priv_watch: None,
+            tint_cur: color::BODY,
+            tint_from: color::BODY,
+            tint_to: color::BODY,
+            tint_t0: std::time::Instant::now(),
             fs_watch: None,
             glass_on: false,
             fullscreen: false,
@@ -396,6 +409,7 @@ impl App {
         } else {
             self.check_fullscreen();
         }
+        self.update_tint();
         self.sync();
         self.update_tuck();
     }
@@ -1130,7 +1144,48 @@ impl App {
         if self.open_kind == OpenKind::Music {
             self.dirty[G_OPEN] |= mask;
         }
+        self.update_tint();
         self.sync();
+    }
+
+    // ---- album tint ----------------------------------------------------------
+
+    /// While music plays, the body fades toward the art's colour; otherwise
+    /// (or in glass mode, or with grey art) back to black.
+    fn update_tint(&mut self) {
+        let art = (self.cfg.album_tint && !self.glass_on && self.player.snap.playing).then(|| self.player.art_colour()).flatten();
+        self.fade_tint(art.map(tint::body).unwrap_or(color::BODY));
+    }
+
+    fn fade_tint(&mut self, target: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+        if target == self.tint_to {
+            return;
+        }
+        self.tint_from = self.tint_cur;
+        self.tint_to = target;
+        self.tint_t0 = std::time::Instant::now();
+        unsafe { SetTimer(Some(self.hwnd), TIMER_TINT, 16, None) };
+    }
+
+    fn tint_tick(&mut self) {
+        let t = (self.tint_t0.elapsed().as_secs_f32() / TINT_SECS).min(1.0);
+        let c = tint::mix(self.tint_from, self.tint_to, smoothstep(0.0, 1.0, t));
+        self.tint_cur = c;
+        if let Some(r) = self.renderer.as_mut() {
+            let _ = r.set_body(c);
+        }
+        self.player.body = c;
+        if self.open_kind == OpenKind::Music && self.machine.mode().is_open() {
+            self.dirty[G_OPEN] = ALL;
+            if !self.frames_on {
+                self.render();
+            }
+        }
+        if t >= 1.0 {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_TINT);
+            }
+        }
     }
 
     // ---- tray ----------------------------------------------------------------
@@ -1757,6 +1812,7 @@ impl App {
             self.renderer = Renderer::new(self.hwnd, (p.w, p.h), p.scale).ok();
             if let Some(r) = self.renderer.as_mut() {
                 self.glass_on = r.set_glass(self.cfg.glass).unwrap_or(false);
+                let _ = r.set_body(self.tint_cur);
             }
             self.dirty = [ALL, ALL];
             if self.renderer.is_some() {
@@ -2013,6 +2069,9 @@ impl App {
             if let Some(r) = self.renderer.as_mut() {
                 if r.resize((p.w, p.h), p.scale).is_err() {
                     self.renderer = Renderer::new(self.hwnd, (p.w, p.h), p.scale).ok();
+                    if let Some(r) = self.renderer.as_mut() {
+                        let _ = r.set_body(self.tint_cur);
+                    }
                 }
             }
             if rescaled {
@@ -2258,6 +2317,7 @@ impl App {
                     TIMER_COLLAPSE => self.input(Input::CollapseTimeout),
                     TIMER_CONFIG => self.reload_config(),
                     TIMER_METER => self.meter_tick(),
+                    TIMER_TINT => self.tint_tick(),
                     TIMER_TRAY => self.expire_tray(),
                     TIMER_FULLSCREEN => {
                         let fs = self.cfg.hide_fullscreen && game_mode::fullscreen_on(self.hwnd);
@@ -2400,6 +2460,9 @@ impl App {
                     remote::HOLD_CLIPBOARD => self.tray_cmd(TrayCmd::HoldClipboard),
                     #[cfg(debug_assertions)]
                     remote::DEMO_CHARGING | remote::DEMO_LOW | remote::DEMO_CAMERA => self.demo(wp.0),
+                    // Debug: preview the album tint without music (an amber cover).
+                    #[cfg(debug_assertions)]
+                    remote::DEMO_TINT => self.fade_tint(tint::body(color::ACCENT)),
                     remote::OPEN_TRAY | remote::OPEN_CONTROLS | remote::OPEN_CLAUDE => {
                         self.input(Input::Expand);
                         self.switch_view(match wp.0 {
@@ -2617,6 +2680,7 @@ fn parse_remote(args: &[String]) -> Option<usize> {
         "--demo-charging" => Some(remote::DEMO_CHARGING),
         "--demo-low" => Some(remote::DEMO_LOW),
         "--demo-camera" => Some(remote::DEMO_CAMERA),
+        "--demo-tint" => Some(remote::DEMO_TINT),
         _ => None,
     })
 }

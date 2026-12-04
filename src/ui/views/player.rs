@@ -77,6 +77,8 @@ pub struct Player {
     pub hero: bool,
     /// Glass mode: the body isn't black, so no fade-to-black edges.
     pub glass: bool,
+    /// The notch body's colour (black, or the album tint): the marquee fades into it.
+    pub body: D2D1_COLOR_F,
     last_second: i64,
 }
 
@@ -179,6 +181,7 @@ impl Player {
             tint: color::ACCENT,
             hero: true,
             glass: false,
+            body: color::BODY,
             last_second: -1,
         }
     }
@@ -481,7 +484,13 @@ impl Player {
         Ok(())
     }
 
-    /// Soft edges for the marquee: the body is black, so fading to black works.
+    /// The art's colour for the album tint; `None` without art, for grey art
+    /// (`art_tint` falls back to the accent) or when nothing is active.
+    pub fn art_colour(&self) -> Option<D2D1_COLOR_F> {
+        (self.snap.active && self.snap.art.is_some() && self.tint != color::ACCENT).then_some(self.tint)
+    }
+
+    /// Soft edges for the marquee: they fade into the body colour.
     fn draw_fade(&self, cx: &mut DrawCx) -> Result<()> {
         if self.glass {
             return Ok(());
@@ -489,8 +498,8 @@ impl Player {
         let dc = cx.dc;
         unsafe {
             let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: color::BODY },
-                D2D1_GRADIENT_STOP { position: 1.0, color: color::with_alpha(color::BODY, 0.0) },
+                D2D1_GRADIENT_STOP { position: 0.0, color: self.body },
+                D2D1_GRADIENT_STOP { position: 1.0, color: color::with_alpha(self.body, 0.0) },
             ];
             let coll = dc.CreateGradientStopCollection(&stops, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED)?;
             for (x0, x1) in [(TX - 2.0, TX + 8.0), (TX + TW + 2.0, TX + TW - 20.0)] {
