@@ -34,6 +34,8 @@ auto_hide = false
 [appearance]
 # Frosted glass (blurs what's behind the notch) instead of pitch black.
 glass = false
+# A pair of googly eyes on the resting capsule that follow the pointer.
+googly_eyes = false
 
 [startup]
 autostart = false

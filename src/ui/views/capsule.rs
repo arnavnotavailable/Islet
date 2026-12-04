@@ -32,6 +32,8 @@ pub enum Glyph {
     RingText(f32, D2D1_COLOR_F),
     /// Album art with the audio bars beside it (music sharing the capsule).
     ArtBars(Option<Arc<Art>>),
+    /// Googly eyes that follow the pointer (`[appearance] googly_eyes`).
+    Eyes,
 }
 
 impl PartialEq for Glyph {
@@ -39,7 +41,7 @@ impl PartialEq for Glyph {
         use Glyph::*;
         let c = |a: &D2D1_COLOR_F, b: &D2D1_COLOR_F| a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
         match (self, o) {
-            (None, None) | (Bars, Bars) => true,
+            (None, None) | (Bars, Bars) | (Eyes, Eyes) => true,
             (Art(a), Art(b)) => match (a, b) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (Option::None, Option::None) => true,
@@ -84,11 +86,12 @@ impl Glyph {
             Glyph::Ring(..) => 16.0,
             Glyph::RingText(f, _) => 21.0 + pct_text(*f).chars().count() as f32 * DIGIT_W,
             Glyph::ArtBars(_) => 22.0 + ART_BARS_GAP + WAVE_W,
+            Glyph::Eyes => EYES_W,
         }
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct Capsule {
     pub left: Glyph,
     pub right: Glyph,
@@ -98,6 +101,53 @@ pub struct Capsule {
     pub idle_h: f32,
     /// Bar colour (album-art tint while music plays).
     pub bar_color: D2D1_COLOR_F,
+    /// Where the eyes look: pupil offset, each axis -1..=1.
+    pub gaze: (f32, f32),
+    /// Eyelids, 0 open .. 1 shut.
+    pub blink: f32,
+}
+
+/// Gaze and blink change every few frames; they aren't a new capsule (that
+/// would morph it), only a redraw.
+impl PartialEq for Capsule {
+    fn eq(&self, o: &Self) -> bool {
+        self.left == o.left
+            && self.right == o.right
+            && self.mic == o.mic
+            && self.cam == o.cam
+            && self.idle_w == o.idle_w
+            && self.idle_h == o.idle_h
+            && self.bar_color == o.bar_color
+    }
+}
+
+const EYE_RX: f32 = 5.2;
+const EYE_RY: f32 = 6.2;
+const EYE_GAP: f32 = 2.2;
+const EYES_W: f32 = EYE_RX * 4.0 + EYE_GAP;
+/// How far a pupil travels from the middle of its eye.
+const PUPIL_REACH: (f32, f32) = (2.1, 2.5);
+
+/// Two eyes, `x` the left edge, looking along `gaze`.
+fn draw_eyes(cx: &mut DrawCx, x: f32, cy: f32, gaze: (f32, f32), blink: f32) {
+    let b = &cx.r.brush;
+    let open = (1.0 - blink).clamp(0.08, 1.0);
+    for i in 0..2 {
+        let ex = x + EYE_RX + i as f32 * (EYE_RX * 2.0 + EYE_GAP);
+        unsafe {
+            // A soft blue-white eye, shrinking vertically as it blinks.
+            b.SetColor(&D2D1_COLOR_F { r: 0.91, g: 0.95, b: 1.0, a: 1.0 });
+            cx.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: ex, Y: cy }, radiusX: EYE_RX, radiusY: EYE_RY * open }, b);
+            if open < 0.35 {
+                continue;
+            }
+            let (px, py) = (ex + gaze.0 * PUPIL_REACH.0, cy + gaze.1 * PUPIL_REACH.1 * open);
+            b.SetColor(&D2D1_COLOR_F { r: 0.11, g: 0.23, b: 0.42, a: 1.0 });
+            cx.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: px, Y: py }, radiusX: 2.9, radiusY: 3.2 * open }, b);
+            b.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.9 });
+            cx.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: px - 1.0, Y: py - 1.2 * open }, radiusX: 0.9, radiusY: 0.9 * open }, b);
+        }
+    }
 }
 
 const EDGE: f32 = 14.0;
@@ -106,11 +156,23 @@ const DOT_GAP: f32 = 5.0;
 
 impl Capsule {
     pub fn empty(idle_w: f32, idle_h: f32) -> Self {
-        Capsule { left: Glyph::None, right: Glyph::None, mic: false, cam: false, idle_w, idle_h, bar_color: color::ACCENT }
+        Capsule { left: Glyph::None, right: Glyph::None, mic: false, cam: false, idle_w, idle_h, bar_color: color::ACCENT, gaze: (0.0, 0.0), blink: 0.0 }
     }
 
     pub fn is_empty(&self) -> bool {
         self.left == Glyph::None && self.right == Glyph::None && !self.mic && !self.cam
+    }
+
+    /// The middle of the eyes in capsule coordinates, if it shows them.
+    pub fn eyes_at(&self) -> Option<(f32, f32)> {
+        let (w, h) = self.size();
+        if self.right == Glyph::Eyes {
+            Some((w - EDGE - EYES_W * 0.5, h * 0.5))
+        } else if self.left == Glyph::Eyes {
+            Some((EDGE + EYES_W * 0.5, h * 0.5))
+        } else {
+            None
+        }
     }
 
     fn dots(&self) -> usize {
@@ -127,7 +189,8 @@ impl Capsule {
 fn draw_glyph(cx: &mut DrawCx, g: &Glyph, x: f32, cy: f32) -> Result<()> {
     let b = &cx.r.brush;
     match g {
-        Glyph::None | Glyph::Bars => {}
+        // The eyes need the gaze: Capsule::draw draws them.
+        Glyph::None | Glyph::Bars | Glyph::Eyes => {}
         Glyph::Ring(f, c) => crate::ui::views::claude::ring(cx, x + 8.0, cy, 6.5, 2.4, *f, *c)?,
         Glyph::RingText(f, c) => {
             crate::ui::views::claude::ring(cx, x + 8.0, cy, 6.5, 2.4, *f, *c)?;
@@ -194,6 +257,12 @@ impl View for Capsule {
         draw_glyph(cx, &self.left, EDGE, cy)?;
         let rw = self.right.width();
         draw_glyph(cx, &self.right, w - EDGE - rw, cy)?;
+        if self.left == Glyph::Eyes {
+            draw_eyes(cx, EDGE, cy, self.gaze, self.blink);
+        }
+        if self.right == Glyph::Eyes {
+            draw_eyes(cx, w - EDGE - rw, cy, self.gaze, self.blink);
+        }
         // Privacy dots: microphone orange, camera green.
         let mut x = w - EDGE - self.right_w();
         let b = &cx.r.brush;
@@ -224,5 +293,35 @@ impl View for Capsule {
             return None;
         }
         Some((WAVE_BARS, [w - EDGE - WAVE_W, (h - bh) * 0.5, WAVE_W, bh]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaze_and_blink_are_not_a_new_capsule() {
+        let mut a = Capsule::empty(170.0, 32.0);
+        a.right = Glyph::Eyes;
+        let mut b = a.clone();
+        b.gaze = (0.7, -0.3);
+        b.blink = 0.5;
+        assert!(a == b);
+        b.right = Glyph::None;
+        assert!(a != b);
+    }
+
+    #[test]
+    fn eyes_sit_on_their_side() {
+        let mut c = Capsule::empty(170.0, 32.0);
+        assert_eq!(c.eyes_at(), None);
+        c.right = Glyph::Eyes;
+        let (w, h) = c.size();
+        let (x, y) = c.eyes_at().unwrap();
+        assert!(x > w * 0.5 && y == h * 0.5);
+        c.right = Glyph::None;
+        c.left = Glyph::Eyes;
+        assert!(c.eyes_at().unwrap().0 < w * 0.5);
     }
 }
