@@ -14,6 +14,7 @@ use crate::core::config::{Config, ReduceMotion, Trigger};
 use crate::features::system_actions::{self as sysact, WM_APP_RADIOS};
 use crate::features::claude_usage::{self, ClaudeUsage, WM_APP_CLAUDE};
 use crate::features::{audio, battery, game_mode, privacy};
+use crate::features::system_watch::{self as syswatch, AudioWatch, BrightnessWatch, KeyWatch, NetWatch, WM_APP_SYSWATCH};
 use crate::features::dnd::{self, Incoming, DRAG_DROP, DRAG_ENTER, WM_APP_DRAG};
 use crate::features::media::{self, Media, WM_APP_MEDIA};
 use crate::features::share::{Share, WM_APP_SHARE};
@@ -73,6 +74,10 @@ pub mod remote {
     pub const DEMO_CHARGING: usize = 100;
     pub const DEMO_LOW: usize = 101;
     pub const DEMO_CAMERA: usize = 102;
+    pub const DEMO_VOLUME: usize = 104;
+    pub const DEMO_CAPS: usize = 105;
+    pub const DEMO_OUTPUT: usize = 106;
+    pub const DEMO_OFFLINE: usize = 107;
 }
 
 const TIMER_HOVER: usize = 1;
@@ -84,6 +89,14 @@ const TIMER_METER: usize = 6;
 const TIMER_TRAY: usize = 7;
 const TIMER_ALERT: usize = 8;
 const TIMER_FULLSCREEN: usize = 9;
+/// Offline is announced only if it lasts: networks drop for a moment while
+/// switching or roaming.
+const TIMER_OFFLINE: usize = 11;
+const OFFLINE_MS: u32 = 3000;
+/// A brightness change waits this long, in case Windows says it came from
+/// dimming or waking the display.
+const TIMER_BRIGHTNESS: usize = 12;
+const BRIGHTNESS_MS: u32 = 150;
 /// Auto-hide: height (logical px) of the invisible strip at the top edge that
 /// brings the tucked notch back.
 const TUCK_ZONE_H: f32 = 4.0;
@@ -162,6 +175,18 @@ pub struct App {
     shown_alert: Option<AlertKey>,
     batt: Option<(battery::Notifications, battery::Watch)>,
     priv_watch: Option<privacy::Watcher>,
+    /// `[alerts]` subscriptions; each exists only while its alert is on.
+    audio_watch: Option<AudioWatch>,
+    bright_watch: Option<BrightnessWatch>,
+    /// Last brightness seen; the first report is a baseline, not a change.
+    brightness: Option<u8>,
+    /// When the display last dimmed, woke or turned off: the brightness change
+    /// that follows is Windows', not the user's.
+    display_state_at: Option<std::time::Instant>,
+    key_watch: Option<KeyWatch>,
+    net_watch: Option<NetWatch>,
+    /// An offline pill was shown, so coming back gets one too.
+    offline_shown: bool,
     fs_watch: Option<game_mode::Watch>,
     /// Glass mode is active (the system supported it).
     glass_on: bool,
@@ -263,6 +288,13 @@ impl App {
             shown_alert: None,
             batt: None,
             priv_watch: None,
+            audio_watch: None,
+            bright_watch: None,
+            brightness: None,
+            display_state_at: None,
+            key_watch: None,
+            net_watch: None,
+            offline_shown: false,
             fs_watch: None,
             glass_on: false,
             fullscreen: false,
@@ -368,6 +400,7 @@ impl App {
             self.priv_watch = None;
             self.privacy_view.usage = Default::default();
         }
+        self.apply_alerts();
         let claude_settings = claude_usage::Settings {
             session_limit: self.cfg.claude_session_limit,
             weekly_limit: self.cfg.claude_weekly_limit,
@@ -497,6 +530,151 @@ impl App {
         self.sync();
     }
 
+    // ---- system change alerts --------------------------------------------------
+
+    /// Subscribes to what `[alerts]` asks for and drops the rest.
+    fn apply_alerts(&mut self) {
+        let a = self.cfg.alerts;
+        let want_audio = a.volume || a.output_device;
+        if want_audio && self.audio_watch.is_none() {
+            self.audio_watch = AudioWatch::start(self.hwnd);
+        } else if !want_audio {
+            self.audio_watch = None;
+        }
+        if a.brightness && self.bright_watch.is_none() {
+            self.brightness = None;
+            self.bright_watch = BrightnessWatch::start(self.hwnd);
+        } else if !a.brightness {
+            self.bright_watch = None;
+        }
+        if a.caps_lock && self.key_watch.is_none() {
+            self.key_watch = KeyWatch::start(self.hwnd);
+        } else if !a.caps_lock {
+            self.key_watch = None;
+        }
+        if a.network && self.net_watch.is_none() {
+            self.net_watch = NetWatch::start(self.hwnd);
+        } else if !a.network {
+            self.net_watch = None;
+            self.offline_shown = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_OFFLINE);
+            }
+        }
+        for (on, k) in [
+            (a.volume, AlertKey::Volume),
+            (a.brightness, AlertKey::Brightness),
+            (a.caps_lock, AlertKey::CapsLock),
+            (a.output_device, AlertKey::Output),
+            (a.network, AlertKey::Network),
+        ] {
+            if !on {
+                self.dismiss_alert(k);
+            }
+        }
+    }
+
+    /// While the notch is open its own controls are what changed the level,
+    /// and a pill would only queue up behind it.
+    fn quiet(&self) -> bool {
+        self.machine.mode().is_open()
+    }
+
+    fn slim_alert(key: AlertKey, lead: Lead, title: String, value: Option<(String, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F)>, ms: u32) -> Alert {
+        Alert {
+            key,
+            lead,
+            title,
+            title_color: color::TEXT,
+            detail: String::new(),
+            value,
+            actions: Vec::new(),
+            dismiss_ms: Some(ms),
+            slim: true,
+            mood: Mood::Plain,
+            code: None,
+            note: String::new(),
+        }
+    }
+
+    fn show_volume(&mut self, level: f32, muted: bool) {
+        let icon = if muted || level <= 0.0 { Icon::Mute } else { Icon::Speaker };
+        let lead = Lead::Level { icon, frac: level, dim: muted };
+        self.post_alert(Self::slim_alert(AlertKey::Volume, lead, String::new(), None, 1500), Priority::Transient);
+    }
+
+    fn show_brightness(&mut self, pct: u8) {
+        let lead = Lead::Level { icon: Icon::Sun, frac: pct as f32 / 100.0, dim: false };
+        self.post_alert(Self::slim_alert(AlertKey::Brightness, lead, String::new(), None, 1500), Priority::Transient);
+    }
+
+    fn show_caps(&mut self, on: bool) {
+        let (v, c) = if on { ("On", color::ACCENT) } else { ("Off", color::TEXT_2) };
+        let a = Self::slim_alert(AlertKey::CapsLock, Lead::Icon(Icon::CapsLock, c), "Caps Lock".into(), Some((v.into(), c)), 1500);
+        self.post_alert(a, Priority::Transient);
+    }
+
+    fn show_output(&mut self, name: String) {
+        let icon = if syswatch::is_headphones(&name) { Icon::Headphones } else { Icon::Speaker };
+        let a = Self::slim_alert(AlertKey::Output, Lead::Icon(icon, color::TEXT), name, None, 2500);
+        self.post_alert(a, Priority::Transient);
+    }
+
+    fn show_network(&mut self, online: bool) {
+        let a = if online {
+            Self::slim_alert(AlertKey::Network, Lead::Icon(Icon::Wifi, color::OK), "Back online".into(), None, 2500)
+        } else {
+            Self::slim_alert(AlertKey::Network, Lead::Icon(Icon::Offline, color::ALERT), "No internet".into(), None, 4000)
+        };
+        self.post_alert(a, Priority::Transient);
+    }
+
+    fn on_syswatch(&mut self, what: usize, lp: isize) {
+        match what {
+            syswatch::VOLUME if self.cfg.alerts.volume && !self.quiet() => {
+                let (level, muted) = syswatch::unpack_volume(lp);
+                self.show_volume(level, muted);
+            }
+            syswatch::OUTPUT => {
+                if let Some(w) = self.audio_watch.as_mut() {
+                    w.rebind();
+                }
+                let name = self.audio_watch.as_ref().and_then(|w| w.output_name());
+                if let (true, Some(name)) = (self.cfg.alerts.output_device, name) {
+                    self.show_output(name);
+                }
+            }
+            syswatch::NETWORK => {
+                if lp != 0 {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_OFFLINE);
+                    }
+                    if std::mem::take(&mut self.offline_shown) {
+                        self.show_network(true);
+                    }
+                } else if !self.offline_shown {
+                    unsafe { SetTimer(Some(self.hwnd), TIMER_OFFLINE, OFFLINE_MS, None) };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `PBT_POWERSETTINGCHANGE` carrying the display brightness.
+    fn on_brightness(&mut self, pct: u8) {
+        let before = self.brightness.replace(pct);
+        if before.is_some_and(|b| b != pct) && !self.quiet() {
+            unsafe { SetTimer(Some(self.hwnd), TIMER_BRIGHTNESS, BRIGHTNESS_MS, None) };
+        }
+    }
+
+    fn brightness_settled(&mut self) {
+        let dimming = self.display_state_at.is_some_and(|t| t.elapsed().as_millis() < 2000);
+        if let (false, Some(pct)) = (dimming, self.brightness) {
+            self.show_brightness(pct);
+        }
+    }
+
     /// `announce`: show a pill for devices that just started being used.
     fn on_privacy(&mut self, announce: bool) {
         let Some(w) = &self.priv_watch else { return };
@@ -597,6 +775,10 @@ impl App {
                 code: None,
                 note: String::new(),
             }, Priority::Critical),
+            remote::DEMO_VOLUME => return self.show_volume(0.64, false),
+            remote::DEMO_CAPS => return self.show_caps(true),
+            remote::DEMO_OUTPUT => return self.show_output("Headphones (WH-1000XM4)".into()),
+            remote::DEMO_OFFLINE => return self.show_network(false),
             _ => (Alert {
                 key: AlertKey::Camera,
                 lead: Lead::Icon(Icon::Camera, color::OK),
@@ -2248,7 +2430,7 @@ impl App {
             WM_TIMER => {
                 let id = wp.0;
                 match id {
-                    TIMER_HOVER | TIMER_COLLAPSE | TIMER_CONFIG | TIMER_TRAY | TIMER_ALERT | TIMER_FULLSCREEN => unsafe {
+                    TIMER_HOVER | TIMER_COLLAPSE | TIMER_CONFIG | TIMER_TRAY | TIMER_ALERT | TIMER_FULLSCREEN | TIMER_OFFLINE | TIMER_BRIGHTNESS => unsafe {
                         let _ = KillTimer(Some(self.hwnd), id);
                     },
                     _ => {}
@@ -2262,6 +2444,11 @@ impl App {
                     TIMER_FULLSCREEN => {
                         let fs = self.cfg.hide_fullscreen && game_mode::fullscreen_on(self.hwnd);
                         self.set_fullscreen(fs);
+                    }
+                    TIMER_BRIGHTNESS => self.brightness_settled(),
+                    TIMER_OFFLINE => {
+                        self.offline_shown = true;
+                        self.show_network(false);
                     }
                     TIMER_ALERT => {
                         if let Some(k) = self.shown_alert {
@@ -2293,6 +2480,19 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
+            WM_APP_SYSWATCH => {
+                self.on_syswatch(wp.0, lp.0);
+                Some(LRESULT(0))
+            }
+            WM_INPUT => {
+                if let Some(on) = syswatch::caps_lock_in(lp) {
+                    if self.cfg.alerts.caps_lock {
+                        self.show_caps(on);
+                    }
+                }
+                // DefWindowProc frees the raw input buffer.
+                None
+            }
             WM_APP_MEDIA => {
                 if let Some(snap) = self.media.as_ref().map(|m| m.snapshot()) {
                     self.on_media(snap);
@@ -2301,8 +2501,14 @@ impl App {
             }
             WM_POWERBROADCAST => {
                 match wp.0 as u32 {
-                    // PBT_POWERSETTINGCHANGE, PBT_APMPOWERSTATUSCHANGE
-                    0x8013 | 0x000A => self.on_power(),
+                    // PBT_POWERSETTINGCHANGE: brightness, or a battery setting.
+                    0x8013 => match unsafe { syswatch::display_note(lp) } {
+                        Some(syswatch::DisplayNote::Brightness(pct)) => self.on_brightness(pct),
+                        Some(syswatch::DisplayNote::State) => self.display_state_at = Some(std::time::Instant::now()),
+                        None => self.on_power(),
+                    },
+                    // PBT_APMPOWERSTATUSCHANGE
+                    0x000A => self.on_power(),
                     // PBT_APMRESUMEAUTOMATIC: re-sync everything after sleep.
                     0x0012 => {
                         if let Some(m) = &self.media {
@@ -2399,7 +2605,7 @@ impl App {
                     remote::COLLAPSE => self.input(Input::Collapse),
                     remote::HOLD_CLIPBOARD => self.tray_cmd(TrayCmd::HoldClipboard),
                     #[cfg(debug_assertions)]
-                    remote::DEMO_CHARGING | remote::DEMO_LOW | remote::DEMO_CAMERA => self.demo(wp.0),
+                    remote::DEMO_CHARGING | remote::DEMO_LOW | remote::DEMO_CAMERA | remote::DEMO_VOLUME | remote::DEMO_CAPS | remote::DEMO_OUTPUT | remote::DEMO_OFFLINE => self.demo(wp.0),
                     remote::OPEN_TRAY | remote::OPEN_CONTROLS | remote::OPEN_CLAUDE => {
                         self.input(Input::Expand);
                         self.switch_view(match wp.0 {
@@ -2441,6 +2647,10 @@ impl App {
                 self.fs_watch = None;
                 self.batt = None;
                 self.priv_watch = None;
+                self.audio_watch = None;
+                self.bright_watch = None;
+                self.key_watch = None;
+                self.net_watch = None;
                 if self.drop_target.take().is_some() {
                     unsafe {
                         let _ = RevokeDragDrop(self.hwnd);
@@ -2617,6 +2827,10 @@ fn parse_remote(args: &[String]) -> Option<usize> {
         "--demo-charging" => Some(remote::DEMO_CHARGING),
         "--demo-low" => Some(remote::DEMO_LOW),
         "--demo-camera" => Some(remote::DEMO_CAMERA),
+        "--demo-volume" => Some(remote::DEMO_VOLUME),
+        "--demo-caps" => Some(remote::DEMO_CAPS),
+        "--demo-output" => Some(remote::DEMO_OUTPUT),
+        "--demo-offline" => Some(remote::DEMO_OFFLINE),
         _ => None,
     })
 }

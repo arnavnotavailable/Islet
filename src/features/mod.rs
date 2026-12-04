@@ -8,4 +8,5 @@ pub mod media;
 pub mod privacy;
 pub mod share;
 pub mod system_actions;
+pub mod system_watch;
 pub mod tempstore;

@@ -334,6 +334,27 @@ impl Hotkey {
     }
 }
 
+/// Which system changes get a pill. Each one is its own subscription, made
+/// only while it's on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alerts {
+    /// Volume level and mute.
+    pub volume: bool,
+    /// The built-in display's brightness.
+    pub brightness: bool,
+    pub caps_lock: bool,
+    /// The default sound output changed (headphones connected, etc.).
+    pub output_device: bool,
+    /// Lost or regained internet access.
+    pub network: bool,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Alerts { volume: true, brightness: true, caps_lock: true, output_device: true, network: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub monitor: MonitorChoice,
@@ -360,6 +381,8 @@ pub struct Config {
     pub battery_critical: u8,
     /// Camera / microphone dots.
     pub privacy: bool,
+    /// Pills for system changes (`[alerts]`).
+    pub alerts: Alerts,
     /// Hide while a fullscreen app (game, video, slides) covers the monitor.
     pub hide_fullscreen: bool,
     /// Tuck the resting notch out of sight until the pointer reaches the top middle.
@@ -405,6 +428,7 @@ impl Default for Config {
             battery_low: 20,
             battery_critical: 10,
             privacy: true,
+            alerts: Alerts::default(),
             hide_fullscreen: true,
             auto_hide: false,
             claude: true,
@@ -481,6 +505,13 @@ impl Config {
             battery_low: clampu("battery.low_percent", d.battery_low as u32, 0, 99) as u8,
             battery_critical: clampu("battery.critical_percent", d.battery_critical as u32, 0, 99) as u8,
             privacy: t.bool("features.privacy").unwrap_or(d.privacy),
+            alerts: Alerts {
+                volume: t.bool("alerts.volume").unwrap_or(d.alerts.volume),
+                brightness: t.bool("alerts.brightness").unwrap_or(d.alerts.brightness),
+                caps_lock: t.bool("alerts.caps_lock").unwrap_or(d.alerts.caps_lock),
+                output_device: t.bool("alerts.output_device").unwrap_or(d.alerts.output_device),
+                network: t.bool("alerts.network").unwrap_or(d.alerts.network),
+            },
             hide_fullscreen: t.bool("behavior.hide_in_fullscreen").unwrap_or(d.hide_fullscreen),
             auto_hide: t.bool("behavior.auto_hide").unwrap_or(d.auto_hide),
             claude: t.bool("features.claude").unwrap_or(d.claude),

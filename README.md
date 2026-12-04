@@ -75,6 +75,7 @@ Native Rust + Win32/WinRT through the `windows` crate. No Electron, WebView, .NE
 ### System Alerts, Privacy Dots & Display Intelligence
 - **Priority activity manager:** Critical alerts (`low battery`, `camera`/`mic` in use) → transient alerts (`plugged in`, `unplugged`, `fully charged`) → active progress (`Quick Share`) → `music` → `tray` → `idle`. Concurrent activities display as a **split capsule** (e.g., album art + tray count).
 - **Battery alerts:** Event-driven `RegisterPowerSettingNotification` pills with charge rate or remaining time, plus red low-battery warnings at 20% and 10% with a one-click Battery Saver action (silent on desktops).
+- **System change pills:** Volume / mute and brightness level bars, Caps Lock on/off, the default sound output changing (headphones connected), and losing or regaining internet access. All event-driven (Core Audio callbacks, `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS`, keyboard raw input that only looks at the Caps Lock key, `NotifyNetworkConnectivityHintChange`); each is switchable under `[alerts]`.
 - **Privacy indicators:** Watches Windows' `CapabilityAccessManager\ConsentStore` registry keys (`RegNotifyChangeKeyValue`) to show a **green dot for camera** and **orange dot for microphone**, a notification pill naming the app, and an **In use** tab.
 - **Fullscreen hide & auto-hide:** Automatically hides when a fullscreen game, video, or presentation covers its monitor (`ABN_FULLSCREENAPP` + WinEvent hook), and supports `[behavior] auto_hide = true` to tuck the resting pill out of sight until your cursor touches the top center edge.
 - **Frosted Glass & Reduced Motion:** Toggle `[appearance] glass = true` for a blurred acrylic-style notch backdrop, and respect Windows' *"Animation effects"* setting (or override with `reduce_motion`).
@@ -145,6 +146,7 @@ Settings live in `%APPDATA%\Islet\config.toml` and **reload live** as soon as yo
 | `[startup]` | `autostart` (`true`/`false` — manages `HKCU\...\Run\Islet`) |
 | `[features]` | Toggle `media`, `tray`, `battery`, `privacy`, `claude`, `share` individually |
 | `[claude]` | `session_limit_tokens`, `weekly_limit_tokens`, `live_limits` (off by default), `pin` |
+| `[alerts]` | `volume`, `brightness`, `caps_lock`, `output_device`, `network` (all `true` by default) |
 | `[battery]` | `low_percent` (default `20`), `critical_percent` (default `10`) |
 | `[share]` | `auto_accept` (default `false`), `save_dir` (defaults to Downloads) |
 | `[tray]` | `ttl_minutes` (`1–30`, or `0` to keep until cleared) |

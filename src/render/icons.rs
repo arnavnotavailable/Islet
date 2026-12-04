@@ -37,6 +37,8 @@ pub enum Icon {
     Gear,
     Search,
     Glass,
+    CapsLock,
+    Offline,
 }
 
 struct Path<'a> {
@@ -236,6 +238,31 @@ fn geometry(factory: &ID2D1Factory1, icon: Icon) -> Result<ID2D1PathGeometry1> {
                     p.m(12.0 + c * 6.8, 12.0 + s * 6.8);
                     p.l(12.0 + c * 8.8, 12.0 + s * 8.8);
                 }
+            }
+            Icon::CapsLock => {
+                // An outlined up arrow over a bar.
+                p.m(12.0, 4.0);
+                p.l(19.0, 11.5);
+                p.l(15.0, 11.5);
+                p.l(15.0, 16.0);
+                p.l(9.0, 16.0);
+                p.l(9.0, 11.5);
+                p.l(5.0, 11.5);
+                p.end(true);
+                p.m(9.0, 19.5);
+                p.l(15.0, 19.5);
+            }
+            Icon::Offline => {
+                // Wi-Fi arcs, struck through.
+                p.m(3.5, 9.5);
+                p.arc(20.5, 9.5, 12.0, true);
+                p.m(6.5, 12.8);
+                p.arc(17.5, 12.8, 7.8, true);
+                p.m(9.5, 16.0);
+                p.arc(14.5, 16.0, 3.6, true);
+                p.circle(12.0, 19.0, 0.6);
+                p.m(4.0, 4.0);
+                p.l(20.0, 20.0);
             }
             Icon::Wifi => {
                 p.m(3.5, 9.5);
