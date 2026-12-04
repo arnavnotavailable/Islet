@@ -72,6 +72,12 @@ Native Rust + Win32/WinRT through the `windows` crate. No Electron, WebView, .NE
 - **5-hour session & 7-day weekly gauges:** Ring cards displaying token usage, percentage (when limits are configured or live-fetched), and countdown to reset.
 - **Pin to capsule:** Pin the live session gauge right into the resting notch, or turn on experimental `[claude] live_limits = true` to sync real plan utilization from `api.anthropic.com/api/oauth/usage` using Claude Code's local OAuth token.
 
+### Custom Canvas & Connectors (Any Language)
+- **Bring your own language:** Any external app or script (Python, PowerShell, Node.js, Rust, Go, C#, etc.) can connect to `\\.\pipe\islet-v1` using newline-delimited JSON (NDJSON) — no plugins or extra runtimes needed.
+- **Draw & animate anything:** Render rectangles, circles, ellipses, lines, arcs/rings, SVG paths, progress bars, gradients, text, and clickable buttons (with button click events streamed back to your app).
+- **Control notch dimensions & rest states:** Dynamically resize the notch (`170–580 × 48–200` logical px), animate properties natively with `spring` / `ease_out` / `pingpong` loops, customize the resting capsule, or pop alert pills.
+- **Zero-code default custom tab:** Ships with a built-in animated **Custom** view that can be replaced by dropping `%APPDATA%\Islet\connectors\default.json`, or pushed on demand via `islet.exe --send`. See [`docs/CONNECTORS.md`](docs/CONNECTORS.md) and [`examples/connectors/`](examples/connectors/).
+
 ### System Alerts, Privacy Dots & Display Intelligence
 - **Priority activity manager:** Critical alerts (`low battery`, `camera`/`mic` in use) → transient alerts (`plugged in`, `unplugged`, `fully charged`) → active progress (`Quick Share`) → `music` → `tray` → `idle`. Concurrent activities display as a **split capsule** (e.g., album art + tray count).
 - **Battery alerts:** Event-driven `RegisterPowerSettingNotification` pills with charge rate or remaining time, plus red low-battery warnings at 20% and 10% with a one-click Battery Saver action (silent on desktops).
@@ -114,6 +120,8 @@ Launch `target\release\islet.exe`. Running it again with a flag controls the act
 | `islet.exe --tray` | Open directly to the Drop Tray view |
 | `islet.exe --controls` | Open directly to Quick Controls |
 | `islet.exe --claude` | Open directly to the Claude Code usage view |
+| `islet.exe --custom` | Open directly to the Custom Canvas view |
+| `islet.exe --send <json\|file>` | Push a JSON scene/capsule/alert payload to `\\.\pipe\islet-v1` |
 | `islet.exe --hold-clipboard` | Capture current clipboard contents into the Drop Tray |
 | `islet.exe --quit` | Exit the running instance |
 
@@ -143,7 +151,7 @@ Settings live in `%APPDATA%\Islet\config.toml` and **reload live** as soon as yo
 | `[behavior]` | `expand_trigger` (`"hover"`/`"click"`), `hover_delay_ms`, `collapse_delay_ms`, `hotkey`, `hide_in_fullscreen`, `auto_hide`, `reduce_motion` |
 | `[appearance]` | `glass` (`false` = pitch black, `true` = frosted blur behind the exact notch shape) |
 | `[startup]` | `autostart` (`true`/`false` — manages `HKCU\...\Run\Islet`) |
-| `[features]` | Toggle `media`, `tray`, `battery`, `privacy`, `claude`, `share` individually |
+| `[features]` | Toggle `media`, `tray`, `battery`, `privacy`, `claude`, `share`, `connectors` individually |
 | `[claude]` | `session_limit_tokens`, `weekly_limit_tokens`, `live_limits` (off by default), `pin` |
 | `[battery]` | `low_percent` (default `20`), `critical_percent` (default `10`) |
 | `[share]` | `auto_accept` (default `false`), `save_dir` (defaults to Downloads) |
@@ -195,6 +203,7 @@ Startup to visible notch: **~75–220 ms** (budget 300 ms). Release binary: **~8
 | Activity manager, battery pills, camera/mic privacy dots, fullscreen hide | **Done** | Event-driven Win32/registry notifications |
 | Quick Share receiver (Android & Samsung over local network + mDNS + CNG) | **Done** | Receive-only; explicit verification pill |
 | Claude Code usage widget (local JSONL logs + opt-in live limits) | **Done** | Pin session gauge to resting capsule |
+| Custom Canvas & Connectors (Named Pipe NDJSON + Direct2D animations) | **Done** | Works from any language; see [`docs/CONNECTORS.md`](docs/CONNECTORS.md) |
 | Windows Notifications (sparse MSIX) & quick actions | **Planned** | — |
 | Clipboard history & per-app rules | **Planned** | — |
 | Bluetooth / network / performance alerts, timers & focus profiles | **Planned** | — |

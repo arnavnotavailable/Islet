@@ -34,6 +34,8 @@ pub enum AlertKey {
     Mic,
     /// Quick Share: the offer, then progress, then the result, in one slot.
     Share,
+    /// Custom connector alert pill.
+    Connector,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

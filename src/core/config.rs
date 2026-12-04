@@ -381,6 +381,8 @@ pub struct Config {
     pub share_auto_accept: bool,
     /// Where received files go; `None` = the Downloads folder.
     pub share_dir: Option<String>,
+    /// Custom canvas & local Named Pipe connectors (`\\.\pipe\islet-v1`).
+    pub connectors: bool,
 }
 
 impl Default for Config {
@@ -416,6 +418,7 @@ impl Default for Config {
             share: true,
             share_auto_accept: false,
             share_dir: None,
+            connectors: true,
         }
     }
 }
@@ -492,6 +495,7 @@ impl Config {
             share: t.bool("features.share").unwrap_or(d.share),
             share_auto_accept: t.bool("share.auto_accept").unwrap_or(d.share_auto_accept),
             share_dir: t.str("share.save_dir").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            connectors: t.bool("features.connectors").unwrap_or(d.connectors),
         }
     }
 

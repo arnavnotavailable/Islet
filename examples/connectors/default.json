@@ -1,0 +1,87 @@
+{
+  "type": "scene",
+  "id": "__default",
+  "title": "Custom",
+  "width": 460,
+  "height": 172,
+  "background": {
+    "type": "linear",
+    "x1": 0, "y1": 0, "x2": 460, "y2": 172,
+    "stops": [
+      { "offset": 0.0, "color": "#141824" },
+      { "offset": 1.0, "color": "#090B10" }
+    ]
+  },
+  "border": "#FFFFFF18",
+  "border_width": 1.0,
+  "nodes": [
+    {
+      "type": "circle",
+      "cx": 58, "cy": 64, "r": 24,
+      "fill": "#38BDF822",
+      "stroke": "#38BDF866",
+      "stroke_width": 1.5,
+      "animate": { "prop": "r", "from": 20, "to": 28, "duration_ms": 2200, "easing": "ease_in_out", "loop": "pingpong" }
+    },
+    {
+      "type": "ring",
+      "cx": 58, "cy": 64, "r": 16,
+      "value": 0.72,
+      "stroke": "#38BDF8",
+      "stroke_width": 3.5,
+      "animate": { "prop": "start_deg", "from": 0, "to": 360, "duration_ms": 3200, "easing": "linear", "loop": true }
+    },
+    {
+      "type": "path",
+      "d": "M 51 65 L 56 70 L 66 59",
+      "stroke": "#F3EEE6",
+      "stroke_width": 2.0
+    },
+    {
+      "type": "text",
+      "x": 100, "y": 24, "w": 330,
+      "text": "Custom Islet Canvas",
+      "style": "title",
+      "color": "#F3EEE6"
+    },
+    {
+      "type": "text",
+      "x": 100, "y": 48, "w": 330,
+      "text": "Gradient fills, SVG paths, spring animations & custom width",
+      "style": "caption",
+      "color": "#94A3B8"
+    },
+    {
+      "type": "progress",
+      "x": 100, "y": 74, "w": 324, "h": 7, "radius": 3.5,
+      "value": 0.35,
+      "fill": {
+        "type": "linear",
+        "x1": 100, "y1": 0, "x2": 424, "y2": 0,
+        "stops": [
+          { "offset": 0.0, "color": "#38BDF8" },
+          { "offset": 1.0, "color": "#A855F7" }
+        ]
+      },
+      "animate": { "prop": "value", "from": 0.15, "to": 0.95, "duration_ms": 2400, "easing": "spring", "loop": "pingpong" }
+    },
+    {
+      "type": "button",
+      "id": "__open_dir",
+      "x": 24, "y": 112, "w": 200, "h": 32, "radius": 16,
+      "label": "Open connectors folder",
+      "fill": "#1E293B",
+      "hover_fill": "#38BDF833",
+      "stroke": "#FFFFFF20"
+    },
+    {
+      "type": "button",
+      "id": "__reload_default",
+      "x": 236, "y": 112, "w": 200, "h": 32, "radius": 16,
+      "label": "Reload default.json",
+      "fill": "#1E293B",
+      "hover_fill": "#A855F733",
+      "stroke": "#FFFFFF20"
+    }
+  ]
+}

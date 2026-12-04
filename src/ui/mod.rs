@@ -50,6 +50,7 @@ pub enum Action {
     Alert(views::alert::AlertKey, views::alert::AlertAction),
     Control(views::controls::ControlCmd),
     Claude(views::claude::ClaudeCmd),
+    Connector(views::canvas::ConnectorCmd),
 }
 
 pub enum TrayCmd {

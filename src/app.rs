@@ -13,6 +13,7 @@ use crate::core::activity::{pick, AlertQueue, Input, Machine, Mode, Priority};
 use crate::core::config::{Config, ReduceMotion, Trigger};
 use crate::features::system_actions::{self as sysact, WM_APP_RADIOS};
 use crate::features::claude_usage::{self, ClaudeUsage, WM_APP_CLAUDE};
+use crate::features::connectors::{self as feat_connectors, scene::CapsuleSpec, Connectors, WM_APP_CONNECTOR};
 use crate::features::{audio, battery, game_mode, privacy};
 use crate::features::dnd::{self, Incoming, DRAG_DROP, DRAG_ENTER, WM_APP_DRAG};
 use crate::features::media::{self, Media, WM_APP_MEDIA};
@@ -27,6 +28,7 @@ use crate::tray::{self, Tray as TrayIcon};
 use crate::ui::views::home::Home;
 use crate::ui::views::alert::{Alert, AlertAction, AlertKey, AlertView, Lead, Mood};
 use crate::ui::views::capsule::{Capsule, Glyph};
+use crate::ui::views::canvas::CanvasView;
 use crate::ui::views::claude::{meter_color, ClaudeView};
 use crate::ui::views::controls::{Button, ControlCmd, Controls};
 use crate::ui::views::player::{Player, ART, ART_RADIUS, ART_SIZE, BARS};
@@ -54,6 +56,7 @@ use windows_numerics::Vector2;
 /// Lives in the Controls feature, which we otherwise don't need.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+mod connectors;
 mod share;
 
 pub const WM_APP_REMOTE: u32 = WM_APP + 2;
@@ -69,6 +72,7 @@ pub mod remote {
     pub const OPEN_TRAY: usize = 6;
     pub const OPEN_CONTROLS: usize = 7;
     pub const OPEN_CLAUDE: usize = 8;
+    pub const OPEN_CUSTOM: usize = 9;
     /// Debug builds only: preview alert pills.
     pub const DEMO_CHARGING: usize = 100;
     pub const DEMO_LOW: usize = 101;
@@ -112,6 +116,7 @@ enum OpenKind {
     Controls,
     Claude,
     Privacy,
+    Custom,
 }
 
 impl OpenKind {
@@ -123,6 +128,7 @@ impl OpenKind {
             OpenKind::Controls => "Controls",
             OpenKind::Claude => "Claude",
             OpenKind::Privacy => "In use",
+            OpenKind::Custom => "Custom",
         }
     }
 }
@@ -153,6 +159,9 @@ pub struct App {
     claude: Option<ClaudeUsage>,
     share: Option<Share>,
     share_ui: share::ShareUi,
+    canvas_view: CanvasView,
+    connectors: Option<Connectors>,
+    connector_capsule: Option<CapsuleSpec>,
     capsule: Capsule,
     alert_view: AlertView,
     alerts: AlertQueue<AlertKey>,
@@ -255,6 +264,9 @@ impl App {
             claude: None,
             share: None,
             share_ui: Default::default(),
+            canvas_view: CanvasView::new(feat_connectors::load_default_scene()),
+            connectors: None,
+            connector_capsule: None,
             capsule: Capsule::empty(cfg.idle_width, cfg.idle_height),
             alert_view: AlertView::new(),
             alerts: AlertQueue::default(),
@@ -379,6 +391,7 @@ impl App {
             self.claude = None;
         }
         self.share_apply();
+        self.connectors_apply();
         // Glass: a frosted, notch-shaped blur instead of the black body.
         if let Some(r) = self.renderer.as_mut() {
             self.glass_on = r.set_glass(self.cfg.glass).unwrap_or(false);
@@ -682,6 +695,9 @@ impl App {
             v.push(OpenKind::Claude);
         }
         v.push(OpenKind::Controls);
+        if self.cfg.connectors {
+            v.push(OpenKind::Custom);
+        }
         if self.privacy_view.usage.any() {
             v.push(OpenKind::Privacy);
         }
@@ -708,6 +724,7 @@ impl App {
             OpenKind::Controls => &self.controls,
             OpenKind::Claude => &self.claude_view,
             OpenKind::Privacy => &self.privacy_view,
+            OpenKind::Custom => &self.canvas_view,
         }
     }
 
@@ -719,6 +736,7 @@ impl App {
             OpenKind::Controls => &mut self.controls,
             OpenKind::Claude => &mut self.claude_view,
             OpenKind::Privacy => &mut self.privacy_view,
+            OpenKind::Custom => &mut self.canvas_view,
         }
     }
 
@@ -972,6 +990,7 @@ impl App {
             Music,
             Tray,
             Claude,
+            Connector,
         }
         let low = self.batt.as_ref().and_then(|(_, w)| if w.is_low() { w.last() } else { None });
         let snap = &self.player.snap;
@@ -990,6 +1009,9 @@ impl App {
         }
         if !self.tray.store.is_empty() {
             acts.push((Act::Tray, Priority::Tray));
+        }
+        if self.cfg.connectors && self.connector_capsule.is_some() {
+            acts.push((Act::Connector, Priority::Tray));
         }
         let n = self.tray.store.len().to_string();
         // (left, right, badge): an activity fills both sides when it's alone;
@@ -1016,10 +1038,11 @@ impl App {
                     Glyph::Text(n.clone(), color::ACCENT),
                     Glyph::IconText(Icon::Inbox, n.clone(), color::ACCENT),
                 ),
+                Act::Connector => self.connector_capsule_glyphs().unwrap_or((Glyph::None, Glyph::None, Glyph::None)),
             }
         };
         let (p, s) = pick(&acts);
-        let mut c = Capsule::empty(self.cfg.idle_width, self.cfg.idle_height);
+        let mut c = Capsule::empty(self.connector_capsule_width().unwrap_or(self.cfg.idle_width), self.cfg.idle_height);
         if let Some(p) = p {
             let (l, r, _) = glyphs(p);
             c.left = l;
@@ -1624,6 +1647,10 @@ impl App {
                 self.control(cmd);
                 false
             }
+            Action::Connector(cmd) => {
+                self.connector_action(cmd);
+                false
+            }
             Action::Claude(crate::ui::views::claude::ClaudeCmd::TogglePin) => {
                 // Remembered across restarts; the config reload sees no change.
                 let pinned = self.claude_view.pinned;
@@ -1791,7 +1818,7 @@ impl App {
         // marquee once it's measured), so allow one follow-up pass.
         for _ in 0..2 {
             let App {
-                renderer, text, home, player, tray, privacy_view, controls, claude_view, capsule, alert_view, open_kind, compact_kind, open_late,
+                renderer, text, home, player, tray, privacy_view, controls, claude_view, canvas_view, capsule, alert_view, open_kind, compact_kind, open_late,
                 tab_rects, tab_hover, header_layer, ..
             } = self;
             let Some(r) = renderer.as_mut() else { return Ok(()) };
@@ -1803,6 +1830,7 @@ impl App {
                     OpenKind::Controls => controls,
                     OpenKind::Claude => claude_view,
                     OpenKind::Privacy => privacy_view,
+                    OpenKind::Custom => canvas_view,
                 }
             } else {
                 match compact_kind {
@@ -2332,6 +2360,10 @@ impl App {
                 self.on_share_events();
                 Some(LRESULT(0))
             }
+            WM_APP_CONNECTOR => {
+                self.on_connector_events();
+                Some(LRESULT(0))
+            }
             WM_APP_CLAUDE => {
                 if let Some(c) = &self.claude {
                     self.claude_view.usage = c.usage();
@@ -2400,11 +2432,12 @@ impl App {
                     remote::HOLD_CLIPBOARD => self.tray_cmd(TrayCmd::HoldClipboard),
                     #[cfg(debug_assertions)]
                     remote::DEMO_CHARGING | remote::DEMO_LOW | remote::DEMO_CAMERA => self.demo(wp.0),
-                    remote::OPEN_TRAY | remote::OPEN_CONTROLS | remote::OPEN_CLAUDE => {
+                    remote::OPEN_TRAY | remote::OPEN_CONTROLS | remote::OPEN_CLAUDE | remote::OPEN_CUSTOM => {
                         self.input(Input::Expand);
                         self.switch_view(match wp.0 {
                             remote::OPEN_TRAY => OpenKind::Tray,
                             remote::OPEN_CLAUDE => OpenKind::Claude,
+                            remote::OPEN_CUSTOM => OpenKind::Custom,
                             _ => OpenKind::Controls,
                         });
                         self.player.show_devices(None);
@@ -2436,6 +2469,7 @@ impl App {
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_DESTROY => {
                 self.remove_hook();
+                self.connectors = None;
                 self.meter = None;
                 self.media = None;
                 self.fs_watch = None;
@@ -2614,6 +2648,7 @@ fn parse_remote(args: &[String]) -> Option<usize> {
         "--tray" => Some(remote::OPEN_TRAY),
         "--controls" => Some(remote::OPEN_CONTROLS),
         "--claude" => Some(remote::OPEN_CLAUDE),
+        "--custom" => Some(remote::OPEN_CUSTOM),
         "--demo-charging" => Some(remote::DEMO_CHARGING),
         "--demo-low" => Some(remote::DEMO_LOW),
         "--demo-camera" => Some(remote::DEMO_CAMERA),
@@ -2623,6 +2658,19 @@ fn parse_remote(args: &[String]) -> Option<usize> {
 
 pub fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--send") {
+        if let Some(arg) = args.get(2) {
+            let payload = if let Some(path) = arg.strip_prefix('@') {
+                std::fs::read_to_string(path).map_err(|e| windows::core::Error::from(std::io::Error::other(e)))?
+            } else if std::path::Path::new(arg).is_file() {
+                std::fs::read_to_string(arg).map_err(|e| windows::core::Error::from(std::io::Error::other(e)))?
+            } else {
+                arg.clone()
+            };
+            feat_connectors::send_to_pipe(&payload).map_err(|e| windows::core::Error::from(std::io::Error::other(e)))?;
+        }
+        return Ok(());
+    }
     unsafe {
         let _mutex = CreateMutexW(None, true, w!("Local\\Islet.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {

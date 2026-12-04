@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod battery;
 pub mod claude_usage;
+pub mod connectors;
 pub mod dnd;
 pub mod game_mode;
 pub mod http;

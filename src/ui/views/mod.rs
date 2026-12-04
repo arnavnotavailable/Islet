@@ -1,4 +1,5 @@
 pub mod alert;
+pub mod canvas;
 pub mod capsule;
 pub mod claude;
 pub mod controls;

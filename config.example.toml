@@ -56,6 +56,9 @@ claude = true
 # sheets while both are on the same network. Every transfer asks first.
 share = true
 
+# Custom Canvas & Connectors: local Named Pipe (\\.\pipe\islet-v1) for apps/scripts.
+connectors = true
+
 [claude]
 # Claude doesn't publish plan limits as token counts. Set your own to see percentages,
 # or turn on live_limits below.
