@@ -341,16 +341,20 @@ pub fn connectors_dir() -> Option<PathBuf> {
 }
 
 pub fn load_default_scene() -> Scene {
+    load_default_scene_with_flag().0
+}
+
+pub fn load_default_scene_with_flag() -> (Scene, bool) {
     if let Some(dir) = connectors_dir() {
         let path = dir.join("default.json");
         if let Ok(raw) = std::fs::read_to_string(&path) {
             match parse_scene_json(&raw) {
-                Ok(s) => return s,
+                Ok(s) => return (s, true),
                 Err(_e) => crate::log!("invalid {}: {_e}", path.display()),
             }
         }
     }
-    scene::builtin_default_scene()
+    (scene::builtin_default_scene(), false)
 }
 
 /// Sends one JSON/NDJSON payload to the running Islet instance over the pipe.

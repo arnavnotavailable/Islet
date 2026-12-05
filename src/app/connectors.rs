@@ -87,9 +87,16 @@ pub(super) fn fit_capsule_total_width(c: &mut Capsule, requested_total: Option<f
     c.idle_w = (target_total - 2.0 * (side + 10.0)).max(0.0);
 }
 
+pub(super) fn is_open_handoff_action(action_id: &str, label: &str) -> bool {
+    let a = action_id.trim().to_ascii_lowercase();
+    matches!(a.as_str(), "open" | "open_app" | "open_window" | "restore" | "show" | "focus")
+        || label.trim().eq_ignore_ascii_case("open")
+}
+
 impl App {
     pub(super) fn connectors_apply(&mut self) {
-        self.canvas_view.set_default(connectors::load_default_scene());
+        let (scene, custom) = connectors::load_default_scene_with_flag();
+        self.canvas_view.set_default(scene, custom);
         if self.cfg.connectors {
             if self.connectors.is_none() {
                 self.connectors = Connectors::start(self.hwnd);
@@ -107,6 +114,7 @@ impl App {
         };
         let mut need_open_redraw = false;
         let mut need_retarget = false;
+        let had_content = self.canvas_view.has_content();
 
         for ev in events {
             match ev {
@@ -179,7 +187,7 @@ impl App {
                         if self.connector_capsule.as_ref().is_some_and(|c| c.id == id) {
                             self.connector_capsule = None;
                         }
-                        if self.open_kind == OpenKind::Custom {
+                        if self.open_kind == OpenKind::Custom && self.canvas_view.has_content() {
                             need_open_redraw = true;
                         }
                     }
@@ -193,7 +201,7 @@ impl App {
                 Event::Disconnected { client_id } => {
                     if self.canvas_view.remove_ephemeral_for(client_id) {
                         need_retarget = true;
-                        if self.open_kind == OpenKind::Custom {
+                        if self.open_kind == OpenKind::Custom && self.canvas_view.has_content() {
                             need_open_redraw = true;
                         }
                     }
@@ -201,6 +209,11 @@ impl App {
             }
         }
 
+        if had_content && !self.canvas_view.has_content() && self.open_kind == OpenKind::Custom && self.machine.mode().is_open() {
+            need_open_redraw = false;
+            self.input(Input::Collapse);
+            need_retarget = true;
+        }
         if need_open_redraw {
             self.dirty[G_OPEN] = ALL;
         }
@@ -221,15 +234,17 @@ impl App {
             OpenCmd::Collapse => self.input(Input::Collapse),
             OpenCmd::Toggle => self.input(Input::Toggle),
             OpenCmd::Custom => {
-                self.input(Input::Expand);
                 self.switch_view(OpenKind::Custom);
                 self.player.show_devices(None);
+                self.controls.close_settings();
+                self.input(Input::Expand);
+                self.switch_view(OpenKind::Custom);
             }
         }
     }
 
     pub(super) fn connector_action(&mut self, cmd: ConnectorCmd) {
-        let ConnectorCmd::Button { connector_id, action_id } = cmd;
+        let ConnectorCmd::Button { connector_id, action_id, label } = cmd;
         match action_id.as_str() {
             "__open_dir" => {
                 if let Some(dir) = connectors::connectors_dir() {
@@ -238,7 +253,8 @@ impl App {
                 }
             }
             "__reload_default" => {
-                self.canvas_view.set_default(connectors::load_default_scene());
+                let (scene, custom) = connectors::load_default_scene_with_flag();
+                self.canvas_view.set_default(scene, custom);
                 if self.open_kind == OpenKind::Custom {
                     self.dirty[G_OPEN] = ALL;
                     self.sync();
@@ -248,6 +264,11 @@ impl App {
             _ => {
                 if let Some(c) = &self.connectors {
                     let _ = c.send_action(&connector_id, &action_id);
+                }
+                if is_open_handoff_action(&action_id, &label) {
+                    self.suppress_hover_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(550));
+                    self.input(Input::Collapse);
+                    self.dirty[G_OPEN] = 0;
                 }
             }
         }
@@ -317,5 +338,14 @@ mod tests {
     fn long_connector_text_is_truncated_in_compact_and_normal_modes() {
         assert_eq!(truncate_chars("POMODORO FOCUS", 6), "POMOD…");
         assert_eq!(truncate_chars("24:59", 6), "24:59");
+    }
+
+    #[test]
+    fn open_handoff_action_collapses_for_open_buttons() {
+        assert!(is_open_handoff_action("open", "Open App"));
+        assert!(is_open_handoff_action("open_window", "Timer"));
+        assert!(is_open_handoff_action("restore_ui", "Open"));
+        assert!(!is_open_handoff_action("pause", "Pause"));
+        assert!(!is_open_handoff_action("reset", "Reset"));
     }
 }

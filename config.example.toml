@@ -82,6 +82,8 @@ brightness = true       # built-in display brightness
 caps_lock = true
 output_device = true    # the default sound output changed
 network = true          # lost or regained internet access
+# Hide Windows' built-in volume & brightness popups so only Islet shows them.
+hide_system_osd = false
 
 [battery]
 low_percent = 20

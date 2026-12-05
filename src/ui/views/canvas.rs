@@ -14,11 +14,13 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::Vector2;
 
 pub enum ConnectorCmd {
-    Button { connector_id: String, action_id: String },
+    Button { connector_id: String, action_id: String, label: String },
 }
 
 pub struct CanvasView {
     default_scene: Scene,
+    has_custom_default: bool,
+    pub glass: bool,
     scenes: Vec<(u64, Scene)>,
     active: usize,
     hover_btn: Option<String>,
@@ -30,6 +32,8 @@ impl CanvasView {
     pub fn new(default_scene: Scene) -> Self {
         CanvasView {
             default_scene,
+            has_custom_default: false,
+            glass: false,
             scenes: Vec::new(),
             active: 0,
             hover_btn: None,
@@ -38,8 +42,13 @@ impl CanvasView {
         }
     }
 
-    pub fn set_default(&mut self, scene: Scene) {
+    pub fn set_default(&mut self, scene: Scene, custom: bool) {
         self.default_scene = scene;
+        self.has_custom_default = custom;
+    }
+
+    pub fn has_content(&self) -> bool {
+        !self.scenes.is_empty() || self.has_custom_default
     }
 
     pub fn upsert(&mut self, client_id: u64, scene: Scene) -> bool {
@@ -108,6 +117,13 @@ impl CanvasView {
 
 fn v(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
+}
+
+fn fill_is_opaque(fill: &Fill) -> bool {
+    match fill {
+        Fill::Solid(c) => c.a >= 0.85,
+        Fill::Linear { stops, .. } => stops.iter().any(|(_, c)| c.a >= 0.85),
+    }
 }
 
 fn make_brush(cx: &DrawCx, fill: &Fill, opacity: f32) -> Result<ID2D1Brush> {
@@ -410,8 +426,10 @@ impl View for CanvasView {
         if cur.background.is_some() || cur.border.is_some() {
             let bg_geo = notch_bg_path(&cx.r.factory, w, h, rad)?;
             if let Some(bg) = &cur.background {
-                let brush = make_brush(cx, bg, 1.0)?;
-                unsafe { cx.dc.FillGeometry(&bg_geo, &brush, None) };
+                if !self.glass || !fill_is_opaque(bg) {
+                    let brush = make_brush(cx, bg, 1.0)?;
+                    unsafe { cx.dc.FillGeometry(&bg_geo, &brush, None) };
+                }
             }
             if let Some((bc, bw)) = cur.border {
                 unsafe {
@@ -423,21 +441,31 @@ impl View for CanvasView {
 
         for node in &cur.nodes {
             match node {
-                Node::Rect { x, y, w, h, radius, fill, stroke, stroke_width, opacity, anims } => {
+                Node::Rect { x, y, w: rw, h: rh, radius, fill, stroke, stroke_width, opacity, anims } => {
                     let op = eval_num(anims, "opacity", *opacity, elapsed).clamp(0.0, 1.0);
                     let x = eval_num(anims, "x", *x, elapsed);
                     let y = eval_num(anims, "y", *y, elapsed);
-                    let w = eval_num(anims, "w", *w, elapsed).max(0.0);
-                    let h = eval_num(anims, "h", *h, elapsed).max(0.0);
+                    let rw = eval_num(anims, "w", *rw, elapsed).max(0.0);
+                    let rh = eval_num(anims, "h", *rh, elapsed).max(0.0);
                     let r = eval_num(anims, "radius", *radius, elapsed).max(0.0);
-                    let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }, radiusX: r, radiusY: r };
+                    let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + rw, bottom: y + rh }, radiusX: r, radiusY: r };
                     if let Some(f) = fill {
                         let fill = match f {
                             Fill::Solid(c) => Fill::Solid(eval_color(anims, "fill", *c, elapsed)),
                             other => other.clone(),
                         };
-                        let br = make_brush(cx, &fill, op)?;
-                        unsafe { cx.dc.FillRoundedRectangle(&rr, &br) };
+                        let full_backdrop = self.glass
+                            && x <= 1.0
+                            && y <= 1.0
+                            && rw >= w - 2.0
+                            && rh >= h - 2.0
+                            && stroke.is_none()
+                            && op >= 0.85
+                            && fill_is_opaque(&fill);
+                        if !full_backdrop {
+                            let br = make_brush(cx, &fill, op)?;
+                            unsafe { cx.dc.FillRoundedRectangle(&rr, &br) };
+                        }
                     }
                     if let Some(sc) = stroke {
                         let sc = eval_color(anims, "stroke", *sc, elapsed).with_alpha(op);
@@ -701,8 +729,17 @@ impl View for CanvasView {
                     r.redraw = ALL;
                     if hit.as_deref() == Some(down.as_str()) {
                         r.hand = true;
-                        let cid = self.current().id.clone();
-                        r.action = Some(Action::Connector(ConnectorCmd::Button { connector_id: cid, action_id: down }));
+                        let cur = self.current();
+                        let cid = cur.id.clone();
+                        let label = cur
+                            .nodes
+                            .iter()
+                            .find_map(|n| match n {
+                                Node::Button { id, label, .. } if id == &down => Some(label.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        r.action = Some(Action::Connector(ConnectorCmd::Button { connector_id: cid, action_id: down, label }));
                     }
                 }
             }
@@ -752,13 +789,32 @@ mod tests {
     fn scene_upsert_and_ephemeral_cleanup() {
         let mut v = CanvasView::new(builtin_default_scene());
         assert_eq!(v.size(), (420.0, 172.0));
+        assert!(!v.has_content());
         let mut s = builtin_default_scene();
         s.id = "custom1".into();
         s.width = 520.0;
         s.ephemeral = true;
         assert!(v.upsert(7, s));
+        assert!(v.has_content());
         assert_eq!(v.size(), (520.0, 172.0));
         assert!(v.remove_ephemeral_for(7));
+        assert!(!v.has_content());
         assert_eq!(v.size(), (420.0, 172.0));
+
+        v.set_default(builtin_default_scene(), true);
+        assert!(v.has_content());
+    }
+
+    #[test]
+    fn opaque_fill_detection_respects_translucent_tints() {
+        assert!(fill_is_opaque(&Fill::Solid(Color::rgba(0.1, 0.1, 0.1, 1.0))));
+        assert!(!fill_is_opaque(&Fill::Solid(Color::rgba(0.1, 0.1, 0.1, 0.3))));
+        assert!(fill_is_opaque(&Fill::Linear {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 1.0,
+            y2: 1.0,
+            stops: vec![(0.0, Color::rgba(0.0, 0.0, 0.0, 0.2)), (1.0, Color::rgba(0.0, 0.0, 0.0, 0.95))],
+        }));
     }
 }

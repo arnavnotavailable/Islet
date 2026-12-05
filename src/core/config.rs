@@ -347,11 +347,20 @@ pub struct Alerts {
     pub output_device: bool,
     /// Lost or regained internet access.
     pub network: bool,
+    /// Hide Windows' built-in volume & brightness popups so only Islet shows them.
+    pub hide_system_osd: bool,
 }
 
 impl Default for Alerts {
     fn default() -> Self {
-        Alerts { volume: true, brightness: true, caps_lock: true, output_device: true, network: true }
+        Alerts {
+            volume: true,
+            brightness: true,
+            caps_lock: true,
+            output_device: true,
+            network: true,
+            hide_system_osd: false,
+        }
     }
 }
 
@@ -520,6 +529,7 @@ impl Config {
                 caps_lock: t.bool("alerts.caps_lock").unwrap_or(d.alerts.caps_lock),
                 output_device: t.bool("alerts.output_device").unwrap_or(d.alerts.output_device),
                 network: t.bool("alerts.network").unwrap_or(d.alerts.network),
+                hide_system_osd: t.bool("alerts.hide_system_osd").unwrap_or(d.alerts.hide_system_osd),
             },
             hide_fullscreen: t.bool("behavior.hide_in_fullscreen").unwrap_or(d.hide_fullscreen),
             auto_hide: t.bool("behavior.auto_hide").unwrap_or(d.auto_hide),
@@ -696,5 +706,12 @@ mod tests {
         assert_eq!(Hotkey::parse("Alt+A+B"), None);
         let c = Config::from_str("[behavior]\nhotkey = \"none\"").unwrap();
         assert_eq!(c.hotkey, None);
+    }
+
+    #[test]
+    fn hide_system_osd_flag() {
+        assert!(!Config::default().alerts.hide_system_osd);
+        let c = Config::from_str("[alerts]\nhide_system_osd = true").unwrap();
+        assert!(c.alerts.hide_system_osd);
     }
 }

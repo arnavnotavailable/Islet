@@ -14,7 +14,7 @@ use crate::core::config::{Config, ReduceMotion, Trigger};
 use crate::features::system_actions::{self as sysact, WM_APP_RADIOS};
 use crate::features::claude_usage::{self, ClaudeUsage, WM_APP_CLAUDE};
 use crate::features::connectors::{self as feat_connectors, scene::CapsuleSpec, Connectors, WM_APP_CONNECTOR};
-use crate::features::{audio, battery, game_mode, privacy};
+use crate::features::{audio, battery, game_mode, osd, privacy};
 use crate::features::system_watch::{self as syswatch, AudioWatch, BrightnessWatch, KeyWatch, NetWatch, WM_APP_SYSWATCH};
 use crate::features::dnd::{self, Incoming, DRAG_DROP, DRAG_ENTER, WM_APP_DRAG};
 use crate::features::media::{self, Media, WM_APP_MEDIA};
@@ -31,7 +31,7 @@ use crate::ui::views::alert::{Alert, AlertAction, AlertKey, AlertView, Lead, Moo
 use crate::ui::views::capsule::{Capsule, Glyph};
 use crate::ui::views::canvas::CanvasView;
 use crate::ui::views::claude::{meter_color, ClaudeView};
-use crate::ui::views::controls::{Button, ControlCmd, Controls};
+use crate::ui::views::controls::{Button, ControlCmd, Controls, SettingKey};
 use crate::ui::views::player::{Player, ART, ART_RADIUS, ART_SIZE, BARS};
 use crate::ui::views::privacy::PrivacyView;
 use crate::ui::views::tray::{now_ms, Tray, THUMB_SIZE};
@@ -109,6 +109,8 @@ const TINT_SECS: f32 = 0.6;
 const TIMER_BLINK: usize = 14;
 /// One last look after the pointer stops, for moves the throttle skipped.
 const TIMER_LOOK: usize = 15;
+/// Delayed sweep to hide Windows' hardware OSD if it showed right after volume/brightness.
+const TIMER_OSD_SWEEP: usize = 16;
 const BLINK_SECS: f32 = 0.2;
 /// Auto-hide: height (logical px) of the invisible strip at the top edge that
 /// brings the tucked notch back.
@@ -215,6 +217,7 @@ pub struct App {
     display_state_at: Option<std::time::Instant>,
     key_watch: Option<KeyWatch>,
     net_watch: Option<NetWatch>,
+    osd: Option<osd::Suppressor>,
     /// An offline pill was shown, so coming back gets one too.
     offline_shown: bool,
     /// Album tint: the body colour now, and the fade it is on.
@@ -230,6 +233,12 @@ pub struct App {
     compact_kind: CompactKind,
     /// Size of the last compact view shown, so it can fade out after it ends.
     compact_size: (f32, f32),
+    /// Last expanded view size, frozen during collapse so `po`/`open_blur` don't jump.
+    open_size_last: (f32, f32),
+    /// Last hit-region height applied during collapse so we release it progressively.
+    collapse_region_h: f32,
+    /// Ignore hover-to-open briefly after an explicit connector "Open" collapse.
+    suppress_hover_until: Option<std::time::Instant>,
     /// Layers awaiting redraw, per group.
     dirty: [Mask; 2],
     /// The next redraw of a group shows changed content: blur-morph it.
@@ -336,6 +345,7 @@ impl App {
             display_state_at: None,
             key_watch: None,
             net_watch: None,
+            osd: None,
             offline_shown: false,
             tint_cur: color::BODY,
             tint_from: color::BODY,
@@ -347,6 +357,9 @@ impl App {
             open_kind: OpenKind::Home,
             compact_kind: CompactKind::None,
             compact_size: (cfg.idle_width, cfg.idle_height),
+            open_size_last: PAGE,
+            collapse_region_h: 0.0,
+            suppress_hover_until: None,
             dirty: [ALL, ALL],
             morph_next: [false, false],
             morph_only: [ALL, ALL],
@@ -449,6 +462,7 @@ impl App {
             self.privacy_view.usage = Default::default();
         }
         self.apply_alerts();
+        self.controls.sync_settings(&self.cfg);
         let claude_settings = claude_usage::Settings {
             session_limit: self.cfg.claude_session_limit,
             weekly_limit: self.cfg.claude_weekly_limit,
@@ -466,6 +480,10 @@ impl App {
             self.glass_on = r.set_glass(self.cfg.glass).unwrap_or(false);
             if self.player.glass != self.glass_on {
                 self.player.glass = self.glass_on;
+                self.dirty[G_OPEN] = ALL;
+            }
+            if self.canvas_view.glass != self.glass_on {
+                self.canvas_view.glass = self.glass_on;
                 self.dirty[G_OPEN] = ALL;
             }
         }
@@ -622,6 +640,14 @@ impl App {
                 self.dismiss_alert(k);
             }
         }
+        if a.hide_system_osd && self.osd.is_none() {
+            self.osd = osd::Suppressor::start();
+        } else if !a.hide_system_osd {
+            self.osd = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_OSD_SWEEP);
+            }
+        }
     }
 
     /// While the notch is open its own controls are what changed the level,
@@ -681,9 +707,15 @@ impl App {
 
     fn on_syswatch(&mut self, what: usize, lp: isize) {
         match what {
-            syswatch::VOLUME if self.cfg.alerts.volume && !self.quiet() => {
-                let (level, muted) = syswatch::unpack_volume(lp);
-                self.show_volume(level, muted);
+            syswatch::VOLUME => {
+                if let Some(o) = &self.osd {
+                    o.suppress_now();
+                    unsafe { SetTimer(Some(self.hwnd), TIMER_OSD_SWEEP, 40, None) };
+                }
+                if self.cfg.alerts.volume && !self.quiet() {
+                    let (level, muted) = syswatch::unpack_volume(lp);
+                    self.show_volume(level, muted);
+                }
             }
             syswatch::OUTPUT => {
                 if let Some(w) = self.audio_watch.as_mut() {
@@ -713,8 +745,14 @@ impl App {
     /// `PBT_POWERSETTINGCHANGE` carrying the display brightness.
     fn on_brightness(&mut self, pct: u8) {
         let before = self.brightness.replace(pct);
-        if before.is_some_and(|b| b != pct) && !self.quiet() {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_BRIGHTNESS, BRIGHTNESS_MS, None) };
+        if before.is_some_and(|b| b != pct) {
+            if let Some(o) = &self.osd {
+                o.suppress_now();
+                unsafe { SetTimer(Some(self.hwnd), TIMER_OSD_SWEEP, 40, None) };
+            }
+            if !self.quiet() {
+                unsafe { SetTimer(Some(self.hwnd), TIMER_BRIGHTNESS, BRIGHTNESS_MS, None) };
+            }
         }
     }
 
@@ -916,7 +954,7 @@ impl App {
             v.push(OpenKind::Claude);
         }
         v.push(OpenKind::Controls);
-        if self.cfg.connectors {
+        if self.cfg.connectors && self.canvas_view.has_content() {
             v.push(OpenKind::Custom);
         }
         if self.privacy_view.usage.any() {
@@ -993,10 +1031,18 @@ impl App {
                     self.dirty[G_OPEN] = ALL;
                 }
                 self.player.show_devices(None);
+                self.controls.close_settings();
                 if !self.tray.drop_target {
-                    // Open on music while something plays, otherwise where we left off.
+                    // Open on connector canvas when an active connector capsule
+                    // has priority (or no music is playing), music when playing,
+                    // otherwise where we left off.
                     let tabs = self.tabs();
-                    let kind = if self.player.snap.playing && tabs.contains(&OpenKind::Music) {
+                    let prefer_custom = self.connector_capsule.is_some()
+                        && tabs.contains(&OpenKind::Custom)
+                        && (!self.player.snap.playing || self.connector_capsule_priority() < Priority::Music);
+                    let kind = if prefer_custom {
+                        OpenKind::Custom
+                    } else if self.player.snap.playing && tabs.contains(&OpenKind::Music) {
                         OpenKind::Music
                     } else if tabs.contains(&self.open_kind) {
                         self.open_kind
@@ -1048,6 +1094,7 @@ impl App {
         let i = tabs.iter().position(|k| *k == self.open_kind).unwrap_or(0) as i32;
         let next = tabs[(i + delta).rem_euclid(tabs.len() as i32) as usize];
         self.player.show_devices(None);
+        self.controls.close_settings();
         self.switch_view(next);
         self.page_anim = if self.reduce_motion { None } else { Some((sys::qpc(), delta.signum() as f32)) };
         self.update_timers();
@@ -1081,7 +1128,7 @@ impl App {
         self.controls.volume = audio::volume();
         self.controls.brightness = sysact::brightness(self.hwnd);
         self.controls.dark = sysact::dark_mode();
-        self.controls.glass = self.cfg.glass;
+        self.controls.sync_settings(&self.cfg);
         sysact::radios_async(self.hwnd, None);
         self.dirty[G_OPEN] = ALL;
     }
@@ -1091,6 +1138,11 @@ impl App {
             ControlCmd::Volume(v) => audio::set_volume(v),
             ControlCmd::ToggleMute => audio::toggle_mute(),
             ControlCmd::Brightness(b) => sysact::set_brightness(self.hwnd, b),
+            ControlCmd::OpenSystemSettings => {
+                self.input(Input::Collapse);
+                sysact::settings();
+            }
+            ControlCmd::ToggleSetting(key) => self.toggle_setting(key),
             ControlCmd::Press(b) => match b {
                 Button::Wifi => sysact::radios_async(self.hwnd, Some(windows::Devices::Radios::RadioKind::WiFi)),
                 Button::Bluetooth => sysact::radios_async(self.hwnd, Some(windows::Devices::Radios::RadioKind::Bluetooth)),
@@ -1101,17 +1153,97 @@ impl App {
                     self.apply_features();
                 }
                 // These hand off to Windows; get out of the way first.
-                Button::Snip | Button::Lock | Button::Sleep | Button::Settings => {
+                Button::Snip | Button::Lock | Button::Sleep => {
                     self.input(Input::Collapse);
                     match b {
                         Button::Snip => sysact::screenshot(),
                         Button::Lock => sysact::lock(),
-                        Button::Sleep => sysact::sleep(),
-                        _ => sysact::settings(),
+                        _ => sysact::sleep(),
                     }
                 }
+                Button::Settings => {}
             },
         }
+    }
+
+    fn toggle_setting(&mut self, key: SettingKey) {
+        let bval = |on: bool| if on { "true" } else { "false" };
+        match key {
+            SettingKey::AlbumTint => {
+                self.cfg.album_tint = !self.cfg.album_tint;
+                Config::save_value("appearance", "album_tint", bval(self.cfg.album_tint));
+                self.update_tint();
+            }
+            SettingKey::GooglyEyes => {
+                self.cfg.googly_eyes = !self.cfg.googly_eyes;
+                Config::save_value("appearance", "googly_eyes", bval(self.cfg.googly_eyes));
+                self.sync();
+            }
+            SettingKey::Glass => {
+                self.cfg.glass = !self.cfg.glass;
+                Config::save_value("appearance", "glass", bval(self.cfg.glass));
+                self.apply_features();
+            }
+            SettingKey::HideSystemOsd => {
+                self.cfg.alerts.hide_system_osd = !self.cfg.alerts.hide_system_osd;
+                Config::save_value("alerts", "hide_system_osd", bval(self.cfg.alerts.hide_system_osd));
+                self.apply_alerts();
+            }
+            SettingKey::AlertVolume => {
+                self.cfg.alerts.volume = !self.cfg.alerts.volume;
+                Config::save_value("alerts", "volume", bval(self.cfg.alerts.volume));
+                self.apply_alerts();
+            }
+            SettingKey::AlertBrightness => {
+                self.cfg.alerts.brightness = !self.cfg.alerts.brightness;
+                Config::save_value("alerts", "brightness", bval(self.cfg.alerts.brightness));
+                self.apply_alerts();
+            }
+            SettingKey::AlertCapsLock => {
+                self.cfg.alerts.caps_lock = !self.cfg.alerts.caps_lock;
+                Config::save_value("alerts", "caps_lock", bval(self.cfg.alerts.caps_lock));
+                self.apply_alerts();
+            }
+            SettingKey::AlertOutput => {
+                self.cfg.alerts.output_device = !self.cfg.alerts.output_device;
+                Config::save_value("alerts", "output_device", bval(self.cfg.alerts.output_device));
+                self.apply_alerts();
+            }
+            SettingKey::AlertNetwork => {
+                self.cfg.alerts.network = !self.cfg.alerts.network;
+                Config::save_value("alerts", "network", bval(self.cfg.alerts.network));
+                self.apply_alerts();
+            }
+            SettingKey::AutoHide => {
+                self.cfg.auto_hide = !self.cfg.auto_hide;
+                Config::save_value("behavior", "auto_hide", bval(self.cfg.auto_hide));
+                self.update_tuck();
+            }
+            SettingKey::HideFullscreen => {
+                self.cfg.hide_fullscreen = !self.cfg.hide_fullscreen;
+                Config::save_value("behavior", "hide_in_fullscreen", bval(self.cfg.hide_fullscreen));
+                if self.cfg.hide_fullscreen {
+                    self.check_fullscreen();
+                } else {
+                    self.set_fullscreen(false);
+                }
+            }
+            SettingKey::Autostart => {
+                self.cfg.autostart = !self.cfg.autostart;
+                Config::save_value("startup", "autostart", bval(self.cfg.autostart));
+                sys::set_autostart(self.cfg.autostart);
+            }
+            SettingKey::HoverExpand => {
+                let next = match self.cfg.expand_trigger {
+                    Trigger::Hover => Trigger::Click,
+                    Trigger::Click => Trigger::Hover,
+                };
+                self.cfg.expand_trigger = next;
+                self.machine.set_hover_expands(next == Trigger::Hover);
+                Config::save_value("behavior", "expand_trigger", if next == Trigger::Hover { "\"hover\"" } else { "\"click\"" });
+            }
+        }
+        self.controls.sync_settings(&self.cfg);
     }
 
     fn update_header(&mut self) {
@@ -1184,6 +1316,8 @@ impl App {
         }
         if ck != CompactKind::None {
             self.compact_size = self.compact_view_size();
+        } else if self.machine.mode().is_open() || self.anim.h.pos > self.cfg.idle_height + 8.0 {
+            self.compact_size = (self.cfg.idle_width, self.cfg.idle_height);
         }
         self.input(Input::ActivitiesChanged(ck != CompactKind::None));
         let buttons = ck == CompactKind::Alert && self.alert_view.alert.as_ref().is_some_and(|a| !a.actions.is_empty());
@@ -1318,7 +1452,9 @@ impl App {
         // Headroom for the spring's overshoot.
         // Headroom for the spring's overshoot and the motion blur's halo,
         // so the halo is never cut into a hard rectangle.
-        window::set_region(self.hwnd, &self.placement, (cw.max(tw) * 1.06 + 48.0, ch.max(th) * 1.06 + 24.0), zone);
+        let reg_h = ch.max(th) * 1.06 + 24.0;
+        self.collapse_region_h = reg_h;
+        window::set_region(self.hwnd, &self.placement, (cw.max(tw) * 1.06 + 48.0, reg_h), zone);
         if self.anim.settled() {
             self.render();
             self.settle_region();
@@ -1842,6 +1978,7 @@ impl App {
                 if let Some(k) = tab {
                     self.switch_view(k);
                     self.player.show_devices(None);
+                    self.controls.close_settings();
                     self.retarget();
                     self.update_timers();
                 }
@@ -2020,6 +2157,14 @@ impl App {
             self.dirty[G_COMPACT] |= self.alert_view.tick();
         }
         self.render();
+        if !self.machine.mode().is_open() && !self.anim.settled() {
+            let want_h = self.anim.h.pos.max(self.anim.target().1) * 1.06 + 24.0;
+            if want_h + 18.0 < self.collapse_region_h {
+                let want_w = self.anim.w.pos.max(self.anim.target().0) * 1.06 + 48.0;
+                window::set_region(self.hwnd, &self.placement, (want_w, want_h), Some(self.zone()));
+                self.collapse_region_h = want_h;
+            }
+        }
         let shape_done = self.anim.settled() && self.lift.settled() && self.page_anim.is_none() && !self.morphing;
         if shape_done {
             if !self.shape_clean {
@@ -2063,6 +2208,8 @@ impl App {
             self.renderer = Renderer::new(self.hwnd, (p.w, p.h), p.scale).ok();
             if let Some(r) = self.renderer.as_mut() {
                 self.glass_on = r.set_glass(self.cfg.glass).unwrap_or(false);
+                self.player.glass = self.glass_on;
+                self.canvas_view.glass = self.glass_on;
                 let _ = r.set_body(self.tint_cur);
             }
             self.dirty = [ALL, ALL];
@@ -2187,11 +2334,17 @@ impl App {
     /// Per-frame work: a few composition properties and a commit.
     fn compose(&mut self) -> Result<()> {
         let (w, h) = self.anim.size();
-        let (_, vh) = self.open_size();
+        let open = self.machine.mode().is_open();
+        let (_, vh) = if open {
+            let sz = self.open_size();
+            self.open_size_last = sz;
+            sz
+        } else {
+            self.open_size_last
+        };
         let (cw, ch) = self.compact_size;
         let (iw, ih) = (self.cfg.idle_width, self.cfg.idle_height);
         let late = self.open_late.clone();
-        let open = self.machine.mode().is_open();
         let motion = !self.reduce_motion && !self.anim.settled();
         let page = self.page_progress();
         let speed = self.anim.speed();
@@ -2220,10 +2373,12 @@ impl App {
         let rest_h = if self.compact_kind == CompactKind::None { ih } else { ch.max(ih) };
         let po = if open || motion { (h - rest_h) / (vh - rest_h).max(1.0) } else { 0.0 };
         for (i, is_late) in late.iter().enumerate() {
-            // Staggered: secondary layers start fading in further into the morph.
-            // Starts early, so the notch is never just black while it grows.
+            // Staggered: secondary layers start fading in further into the morph,
+            // and dissolve slightly earlier while collapsing so the shrinking edge
+            // doesn't sweep through bright text.
             let k = if *is_late { 0.15 } else { 0.0 };
-            r.layer_opacity(G_OPEN, i, smoothstep(0.12 + k, 0.7 + k, po))?;
+            let (lo, hi) = if open { (0.12 + k, 0.70 + k) } else { (0.28 + k, 0.85 + k) };
+            r.layer_opacity(G_OPEN, i, smoothstep(lo, hi, po))?;
         }
         // The album art travels: the capsule's small round cover moves and
         // grows into the player's cover (and back on collapse).
@@ -2272,7 +2427,11 @@ impl App {
         // Compact content shows once the capsule has widened, and leaves as soon as it grows taller.
         let wp = ((w - iw) / (cw - iw).max(1.0)).clamp(0.0, 1.0);
         // Starts appearing early in the widening, so the capsule grows into it.
-        let a = smoothstep(0.2, 0.85, wp) * (1.0 - smoothstep(0.0, 14.0, h - ch));
+        let a = if self.compact_kind == CompactKind::None && cw <= iw + 1.0 {
+            0.0
+        } else {
+            smoothstep(0.2, 0.85, wp) * (1.0 - smoothstep(0.0, 14.0, h - ch))
+        };
         r.group_opacity(G_COMPACT, a)?;
         // Only what is appearing blurs: it starts soft and sharpens as it
         // fades in. The outline and content already on screen stay sharp.
@@ -2418,6 +2577,18 @@ impl App {
 
     fn show_menu(&mut self, pt: POINT) {
         match tray::show_menu(self.hwnd, pt, self.paused, self.cfg.auto_hide, self.cfg.hide_fullscreen) {
+            tray::CMD_SETTINGS => {
+                if self.paused {
+                    self.set_paused(false);
+                }
+                self.input(Input::Expand);
+                self.switch_view(OpenKind::Controls);
+                self.refresh_controls();
+                self.controls.open_islet_settings();
+                self.dirty[G_OPEN] = ALL;
+                self.sync();
+                self.retarget();
+            }
             tray::CMD_PAUSE => self.set_paused(!self.paused),
             tray::CMD_AUTO_HIDE => {
                 self.cfg.auto_hide = !self.cfg.auto_hide;
@@ -2559,7 +2730,9 @@ impl App {
                     unsafe {
                         let _ = TrackMouseEvent(&mut tme);
                     }
-                    self.input(Input::PointerEnter);
+                    if !self.suppress_hover_until.is_some_and(|t| std::time::Instant::now() < t) {
+                        self.input(Input::PointerEnter);
+                    }
                     self.update_tuck();
                 }
                 self.view_mouse(Mouse::Move, lp);
@@ -2602,6 +2775,11 @@ impl App {
             WM_MOUSEWHEEL => {
                 if self.machine.mode().is_open() {
                     let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
+                    if delta != 0 && self.open_kind == OpenKind::Controls && self.controls.in_settings() {
+                        let resp = self.controls.wheel(delta as f32 / 120.0);
+                        self.apply_resp(resp);
+                        return Some(LRESULT(0));
+                    }
                     let now = sys::qpc();
                     if delta != 0 && (now - self.last_wheel_switch) as f64 / self.freq > 0.35 {
                         self.last_wheel_switch = now;
@@ -2638,7 +2816,7 @@ impl App {
             WM_TIMER => {
                 let id = wp.0;
                 match id {
-                    TIMER_HOVER | TIMER_COLLAPSE | TIMER_CONFIG | TIMER_TRAY | TIMER_ALERT | TIMER_FULLSCREEN | TIMER_OFFLINE | TIMER_BRIGHTNESS => unsafe {
+                    TIMER_HOVER | TIMER_COLLAPSE | TIMER_CONFIG | TIMER_TRAY | TIMER_ALERT | TIMER_FULLSCREEN | TIMER_OFFLINE | TIMER_BRIGHTNESS | TIMER_OSD_SWEEP => unsafe {
                         let _ = KillTimer(Some(self.hwnd), id);
                     },
                     _ => {}
@@ -2662,6 +2840,11 @@ impl App {
                         self.set_fullscreen(fs);
                     }
                     TIMER_BRIGHTNESS => self.brightness_settled(),
+                    TIMER_OSD_SWEEP => {
+                        if let Some(o) = &self.osd {
+                            o.suppress_now();
+                        }
+                    }
                     TIMER_OFFLINE => {
                         self.offline_shown = true;
                         self.show_network(false);
@@ -2785,7 +2968,7 @@ impl App {
             WM_APP_RADIOS => {
                 if let Some(r) = sysact::take_radios() {
                     self.controls.radios = r;
-                    if self.open_kind == OpenKind::Controls {
+                    if self.open_kind == OpenKind::Controls && !self.controls.in_settings() {
                         self.dirty[G_OPEN] |= 2;
                         if !self.frames_on {
                             self.render();
@@ -2849,6 +3032,7 @@ impl App {
                             _ => OpenKind::Controls,
                         });
                         self.player.show_devices(None);
+                        self.controls.close_settings();
                         self.sync();
                         self.retarget();
                     }

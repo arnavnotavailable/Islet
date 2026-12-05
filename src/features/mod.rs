@@ -6,6 +6,7 @@ pub mod dnd;
 pub mod game_mode;
 pub mod http;
 pub mod media;
+pub mod osd;
 pub mod privacy;
 pub mod share;
 pub mod system_actions;

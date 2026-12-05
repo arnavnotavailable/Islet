@@ -35,6 +35,7 @@ pub enum Icon {
     Snip,
     Lock,
     Gear,
+    Sliders,
     Search,
     Glass,
     CapsLock,
@@ -362,6 +363,15 @@ fn geometry(factory: &ID2D1Factory1, icon: Icon) -> Result<ID2D1PathGeometry1> {
                 p.l(15.0, 11.5);
                 p.m(9.0, 15.0);
                 p.l(13.0, 15.0);
+            }
+            Icon::Sliders => {
+                for (y, kx) in [(7.0, 9.0), (12.0, 15.0), (17.0, 10.0)] {
+                    p.m(4.0, y);
+                    p.l(kx - 2.0, y);
+                    p.m(kx + 2.0, y);
+                    p.l(20.0, y);
+                    p.circle(kx, y, 2.0);
+                }
             }
         }
         p.end(false);

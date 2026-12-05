@@ -82,7 +82,7 @@ pub fn show_menu(hwnd: HWND, pt: POINT, paused: bool, auto_hide: bool, hide_full
     let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
-        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_SETTINGS as usize, w!("Settings"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, w!("Settings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, check(auto_hide), CMD_AUTO_HIDE as usize, w!("Auto-hide notch"));
         let _ = AppendMenuW(menu, check(hide_fullscreen), CMD_HIDE_FULLSCREEN as usize, w!("Hide in games && fullscreen"));

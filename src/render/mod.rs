@@ -112,7 +112,8 @@ pub struct Renderer {
     corner_cache: Vec<Option<[IDCompositionSurface; 2]>>,
     ears: [IDCompositionVisual2; 2],
     ear_px: i32,
-    content: IDCompositionVisual2,
+    _content: IDCompositionVisual2,
+    content_clip: IDCompositionRectangleClip,
     hero: hero::Hero,
     groups: Vec<content::GroupVisuals>,
     pub stroke: ID2D1StrokeStyle1,
@@ -205,6 +206,12 @@ impl Renderer {
             let ears = [dcomp.CreateVisual()?, dcomp.CreateVisual()?];
             let corners = [dcomp.CreateVisual()?, dcomp.CreateVisual()?];
             let content = dcomp.CreateVisual()?;
+            let content_clip = dcomp.CreateRectangleClip()?;
+            content_clip.SetTopLeftRadiusX2(0.0)?;
+            content_clip.SetTopLeftRadiusY2(0.0)?;
+            content_clip.SetTopRightRadiusX2(0.0)?;
+            content_clip.SetTopRightRadiusY2(0.0)?;
+            content.SetClip(&content_clip)?;
             add(&ears[0])?;
             add(&ears[1])?;
             add(&upper.0)?;
@@ -245,7 +252,8 @@ impl Renderer {
                 corner_cache: Vec::new(),
                 ears,
                 ear_px: 0,
-                content,
+                _content: content,
+                content_clip,
                 groups,
                 hero,
                 stroke,
@@ -379,7 +387,15 @@ impl Renderer {
             self.corners[1].SetOffsetY2((h - rad - 1) as f32)?;
             self.ears[0].SetOffsetX2((l - self.ear_px) as f32)?;
             self.ears[1].SetOffsetX2((r - 1) as f32)?;
-            self.content.SetClip2(&rect(l, 0, r, h))?;
+            let r_f = (rad.max(0) as f32).min(h.max(0) as f32).min(((r - l).max(0) as f32) * 0.5);
+            self.content_clip.SetLeft2(l as f32)?;
+            self.content_clip.SetTop2(0.0)?;
+            self.content_clip.SetRight2(r.max(l) as f32)?;
+            self.content_clip.SetBottom2(h.max(0) as f32)?;
+            self.content_clip.SetBottomLeftRadiusX2(r_f)?;
+            self.content_clip.SetBottomLeftRadiusY2(r_f)?;
+            self.content_clip.SetBottomRightRadiusX2(r_f)?;
+            self.content_clip.SetBottomRightRadiusY2(r_f)?;
         }
         self.outline = Some(o);
         Ok(())
