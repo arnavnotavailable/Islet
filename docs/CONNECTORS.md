@@ -71,19 +71,24 @@ Creates or updates a page inside Islet's **Custom** tab (if multiple apps send s
 
 ### 2. `"capsule"` — Customize the Resting Capsule
 
-Shows custom text, icons, or ring gauges on the resting notch (and optionally overrides the resting capsule width):
+Shows custom text, icons, or ring gauges on the resting notch (and works smoothly alongside music playback):
 
 ```json
 {
   "type": "capsule",
   "id": "pomodoro",
-  "width": 230,
+  "priority": "normal",
   "left": { "icon": "moon", "color": "#7DD3FC", "text": "FOCUS" },
-  "right": { "ring": 0.72, "color": "#5DBB63", "show_pct": true }
+  "right": { "ring": 0.72, "color": "#5DBB63", "show_pct": true },
+  "badge": { "icon": "moon", "color": "#7DD3FC", "text": "24:59" }
 }
 ```
 
 Clear it with `{"type":"capsule","id":"pomodoro","clear":true}`.
+
+- **`width` (optional):** Omit `"width"` to let Islet auto-size cleanly (`<= 260` px). When specified, `"width"` sets the **total** resting capsule width (`170..=280` px when alone) and is automatically clamped (`<= 260` px) when sharing the capsule with music or another activity.
+- **`priority` (optional):** `"normal"` (default) shares the resting capsule with music (`album art + bars` on the left, compact `badge` on the right); `"high"` takes the primary left slot while music compacts to dancing bars on the right (the full player remains available in the expanded notch).
+- **`badge` (optional):** Compact slot shown on the right in split-capsule mode (falls back to `right`, then `left`). Long text is auto-ellipsized so the resting capsule never over-expands.
 
 **Slot formats:**
 - `{"text": "24°C", "color": "#F3EEE6"}` (or a plain string `"24°C"`)

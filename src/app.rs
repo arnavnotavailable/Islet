@@ -162,6 +162,7 @@ pub struct App {
     canvas_view: CanvasView,
     connectors: Option<Connectors>,
     connector_capsule: Option<CapsuleSpec>,
+    skip_capsule_morph: bool,
     capsule: Capsule,
     alert_view: AlertView,
     alerts: AlertQueue<AlertKey>,
@@ -267,6 +268,7 @@ impl App {
             canvas_view: CanvasView::new(feat_connectors::load_default_scene()),
             connectors: None,
             connector_capsule: None,
+            skip_capsule_morph: false,
             capsule: Capsule::empty(cfg.idle_width, cfg.idle_height),
             alert_view: AlertView::new(),
             alerts: AlertQueue::default(),
@@ -915,9 +917,12 @@ impl App {
     /// Re-derives compact content, open view and size after any feature change.
     fn sync(&mut self) {
         // Resting capsule: primary activity, secondary badge, privacy dots.
+        let skip_morph = std::mem::take(&mut self.skip_capsule_morph);
         let cap = self.build_capsule();
         if cap != self.capsule {
-            self.morph_next[G_COMPACT] = true;
+            if !skip_morph {
+                self.morph_next[G_COMPACT] = true;
+            }
             self.capsule = cap;
             if self.compact_kind == CompactKind::Capsule {
                 self.dirty[G_COMPACT] = ALL;
@@ -1011,7 +1016,7 @@ impl App {
             acts.push((Act::Tray, Priority::Tray));
         }
         if self.cfg.connectors && self.connector_capsule.is_some() {
-            acts.push((Act::Connector, Priority::Tray));
+            acts.push((Act::Connector, self.connector_capsule_priority()));
         }
         let n = self.tray.store.len().to_string();
         // (left, right, badge): an activity fills both sides when it's alone;
@@ -1042,7 +1047,7 @@ impl App {
             }
         };
         let (p, s) = pick(&acts);
-        let mut c = Capsule::empty(self.connector_capsule_width().unwrap_or(self.cfg.idle_width), self.cfg.idle_height);
+        let mut c = Capsule::empty(self.cfg.idle_width, self.cfg.idle_height);
         if let Some(p) = p {
             let (l, r, _) = glyphs(p);
             c.left = l;
@@ -1058,6 +1063,9 @@ impl App {
         c.bar_color = self.player.tint();
         c.mic = !self.privacy_view.usage.mic.is_empty();
         c.cam = !self.privacy_view.usage.cam.is_empty();
+        if matches!(p, Some(Act::Connector)) || matches!(s, Some(Act::Connector)) {
+            self.fit_connector_capsule(&mut c, s.is_some());
+        }
         c
     }
 

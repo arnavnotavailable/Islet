@@ -402,6 +402,7 @@ pub struct CapsuleSpec {
     pub right: Option<CapsuleSlot>,
     pub badge: Option<CapsuleSlot>,
     pub width: Option<f32>,
+    pub priority: Priority,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -761,11 +762,18 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             let left = parse_capsule_slot(v.get("left"));
             let right = parse_capsule_slot(v.get("right"));
             let badge = parse_capsule_slot(v.get("badge"));
-            let width = v.get("width").and_then(Json::as_f32).map(|w| w.clamp(140.0, 360.0));
+            let width = v.get("width").and_then(Json::as_f32).map(|w| w.clamp(MIN_W, 280.0));
+            let priority = match v.get("priority").and_then(Json::as_str) {
+                Some(p) if p.eq_ignore_ascii_case("high") || p.eq_ignore_ascii_case("progress") => Priority::Progress,
+                _ => Priority::Tray,
+            };
             if clear || (left.is_none() && right.is_none() && badge.is_none()) {
                 Ok(Command::Capsule { id, capsule: None })
             } else {
-                Ok(Command::Capsule { id: id.clone(), capsule: Some(CapsuleSpec { id, left, right, badge, width }) })
+                Ok(Command::Capsule {
+                    id: id.clone(),
+                    capsule: Some(CapsuleSpec { id, left, right, badge, width, priority }),
+                })
             }
         }
         "alert" => {
@@ -1003,5 +1011,30 @@ mod tests {
         assert_eq!(open, Some(OpenCmd::Custom));
         assert!(matches!(scene.background, Some(Fill::Linear { .. })));
         assert_eq!(scene.nodes.len(), 3);
+    }
+
+    #[test]
+    fn parses_capsule_priority_badge_and_width_clamping() {
+        let raw = r##"{
+            "type": "capsule",
+            "id": "skinsick",
+            "width": 500,
+            "priority": "high",
+            "left": { "icon": "moon", "color": "#38BDF8", "text": "24:59" },
+            "badge": { "icon": "moon", "color": "#38BDF8", "text": "24:59" }
+        }"##;
+        let Command::Capsule { capsule: Some(cap), .. } = parse_command(raw).unwrap() else {
+            panic!("expected capsule");
+        };
+        assert_eq!(cap.width, Some(280.0));
+        assert_eq!(cap.priority, Priority::Progress);
+        assert!(cap.badge.is_some());
+
+        let omitted = r#"{"type":"capsule","id":"t","left":{"text":"12:00"}}"#;
+        let Command::Capsule { capsule: Some(cap2), .. } = parse_command(omitted).unwrap() else {
+            panic!("expected capsule");
+        };
+        assert_eq!(cap2.width, None);
+        assert_eq!(cap2.priority, Priority::Tray);
     }
 }
