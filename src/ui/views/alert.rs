@@ -36,6 +36,13 @@ pub enum AlertKey {
     Share,
     /// Custom connector alert pill.
     Connector,
+    Volume,
+    Brightness,
+    CapsLock,
+    /// The default sound output changed.
+    Output,
+    /// Went offline, or came back.
+    Network,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +65,9 @@ pub enum AlertAction {
 pub enum Lead {
     Battery { pct: u8, charging: bool, fill: D2D1_COLOR_F },
     Icon(Icon, D2D1_COLOR_F),
+    /// A level pill (volume, brightness): glyph, bar, percentage. `frac` 0..=1;
+    /// `dim` greys the bar (muted).
+    Level { icon: Icon, frac: f32, dim: bool },
 }
 
 /// What a pill is doing. Anything but `Plain` uses the large card.
@@ -371,6 +381,14 @@ impl AlertView {
                 self.press_t = [0.0; 3];
             }
         }
+        // Level pills: the bar glides to each new value.
+        if let Some(Alert { lead: Lead::Level { frac, .. }, key, .. }) = &a {
+            if old_key == Some(*key) {
+                self.bar.target = frac * 100.0;
+            } else {
+                self.bar.snap(frac * 100.0);
+            }
+        }
         self.alert = a;
         self.last_tick = now;
     }
@@ -453,12 +471,16 @@ impl AlertView {
 
     /// Slim pill: "Charging" on the left, "67%" and the battery on the right.
     fn draw_slim(&self, cx: &mut DrawCx, a: &Alert) -> Result<()> {
+        if let Lead::Level { icon, dim, .. } = a.lead {
+            return self.draw_level(cx, icon, dim);
+        }
         let b = &cx.r.brush;
         let cy = SLIM_H * 0.5 + 1.0;
         let w = self.width();
         let t = self.age();
         let k = ease_out_cubic(seg(t, 0.0, 0.35));
-        let tl = cx.text.layout(&a.title, Style::Body, 160.0)?;
+        // Long names (an output device) trim instead of wrapping.
+        let tl = cx.text.layout_trimmed(&a.title, Style::Body, w - 100.0)?;
         unsafe {
             b.SetColor(&alpha(a.title_color, k));
             cx.dc.DrawTextLayout(v(22.0 - (1.0 - k) * 10.0, cy - 8.5), &tl, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
@@ -472,6 +494,14 @@ impl AlertView {
             xform(dc, bx + 12.0, cy, 0.7 + 0.3 * ease_out_back(seg(t, 0.05, 0.5)), 0.0, 0.0, || icons::battery(dc, &f, b, bx, by, *pct, *charging, alpha(*fill, k2)))?;
             x -= 8.0;
         }
+        if let Lead::Icon(i, c) = &a.lead {
+            x -= 18.0;
+            let dc = cx.dc;
+            let (f, st, ix) = (cx.r.factory.clone(), cx.r.stroke.clone(), x);
+            unsafe { b.SetColor(&alpha(*c, k2)) };
+            xform(dc, ix + 9.0, cy, 0.7 + 0.3 * ease_out_back(seg(t, 0.05, 0.5)), 0.0, 0.0, || icons::draw(dc, &f, &st, b, *i, ix, cy - 9.0, 18.0))?;
+            x -= 8.0;
+        }
         if let Some((val, c)) = &a.value {
             let l = cx.text.layout(val, Style::Mono, 80.0)?;
             let lw = text::width(&l);
@@ -479,6 +509,37 @@ impl AlertView {
                 b.SetColor(&alpha(*c, k2));
                 cx.dc.DrawTextLayout(v(x - lw + (1.0 - k2) * 10.0, cy - 7.5), &l, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
+        }
+        Ok(())
+    }
+
+    /// Level pill: glyph, a bar that glides to the value, and the percentage.
+    fn draw_level(&self, cx: &mut DrawCx, icon: Icon, dim: bool) -> Result<()> {
+        let dc = cx.dc;
+        let b = &cx.r.brush;
+        let cy = SLIM_H * 0.5 + 1.0;
+        let w = self.width();
+        let t = self.age();
+        let k = ease_out_cubic(seg(t, 0.0, 0.3));
+        let fg = if dim { color::TEXT_2 } else { color::TEXT };
+        unsafe { b.SetColor(&alpha(fg, k)) };
+        let (f, st) = (cx.r.factory.clone(), cx.r.stroke.clone());
+        xform(dc, 29.0, cy, 0.7 + 0.3 * ease_out_back(seg(t, 0.0, 0.5)), 0.0, 0.0, || icons::draw(dc, &f, &st, b, icon, 20.0, cy - 9.0, 18.0))?;
+        let pct = (self.frac() * 100.0).round() as i32;
+        let l = cx.text.layout(&format!("{pct}%"), Style::Mono, 60.0)?;
+        // Room for "100%" so the bar doesn't change length with the digits.
+        let (bx, bw, h) = (52.0, w - 52.0 - 64.0, 5.0);
+        let grow = ease_out_cubic(seg(t, 0.05, 0.4));
+        unsafe {
+            b.SetColor(&alpha(color::TEXT, 0.18 * k));
+            dc.FillRoundedRectangle(&rr(bx, cy - h * 0.5, bw, h, h * 0.5), b);
+            let fw = bw * self.frac() * grow;
+            if fw > 0.5 {
+                b.SetColor(&alpha(fg, k));
+                dc.FillRoundedRectangle(&rr(bx, cy - h * 0.5, fw.max(h), h, h * 0.5), b);
+            }
+            b.SetColor(&alpha(fg, k));
+            dc.DrawTextLayout(v(w - 22.0 - text::width(&l), cy - 7.5), &l, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
         Ok(())
     }
@@ -500,6 +561,13 @@ impl AlertView {
                 let k = ease_out_back(seg(t, 0.0, 0.5));
                 let (f, b) = (cx.r.factory.clone(), &cx.r.brush);
                 xform(dc, 32.0, cy, k, 0.0, 0.0, || icons::battery(dc, &f, b, 20.0, cy - 6.0, *pct, *charging, *fill))?;
+            }
+            Lead::Level { icon, .. } => {
+                let k = ease_out_back(seg(t, 0.0, 0.5));
+                let b = &cx.r.brush;
+                unsafe { b.SetColor(&alpha(color::TEXT, ease_out_cubic(seg(t, 0.0, 0.2)))) };
+                let (f, st) = (cx.r.factory.clone(), cx.r.stroke.clone());
+                xform(dc, 32.0, cy, k, 0.0, 0.0, || icons::draw(dc, &f, &st, b, *icon, 20.0, cy - 12.0, 24.0))?;
             }
         }
         let tx = 60.0;
@@ -915,6 +983,7 @@ impl AlertView {
         let tint = match &a.lead {
             Lead::Icon(_, c) => *c,
             Lead::Battery { fill, .. } => *fill,
+            Lead::Level { .. } => color::TEXT,
         };
         self.draw_lead(cx, a, tint)?;
 
