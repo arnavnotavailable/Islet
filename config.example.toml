@@ -36,6 +36,8 @@ auto_hide = false
 glass = false
 # While music plays, tint the black notch toward the album art's colour.
 album_tint = false
+# A pair of googly eyes on the resting capsule that follow the pointer.
+googly_eyes = false
 
 [startup]
 autostart = false

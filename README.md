@@ -85,6 +85,7 @@ Native Rust + Win32/WinRT through the `windows` crate. No Electron, WebView, .NE
 - **Privacy indicators:** Watches Windows' `CapabilityAccessManager\ConsentStore` registry keys (`RegNotifyChangeKeyValue`) to show a **green dot for camera** and **orange dot for microphone**, a notification pill naming the app, and an **In use** tab.
 - **Fullscreen hide & auto-hide:** Automatically hides when a fullscreen game, video, or presentation covers its monitor (`ABN_FULLSCREENAPP` + WinEvent hook), and supports `[behavior] auto_hide = true` to tuck the resting pill out of sight until your cursor touches the top center edge.
 - **Album-colour tint:** `[appearance] album_tint = true` fades the black notch toward a dark shade of the album art's colour while music plays (off by default; black again when paused, in glass mode, or for grey covers). Only a few tiny body surfaces are repainted, once per cover.
+- **Googly eyes:** `[appearance] googly_eyes = true` puts a small pair of eyes on a free side of the resting capsule; they follow the pointer and blink when you click (off by default). A low-level mouse hook runs only while they are on screen, posts at most one update per frame, and a redraw happens only when the pupils actually move.
 - **Frosted Glass & Reduced Motion:** Toggle `[appearance] glass = true` for a blurred acrylic-style notch backdrop, and respect Windows' *"Animation effects"* setting (or override with `reduce_motion`).
 
 ---
@@ -151,7 +152,7 @@ Settings live in `%APPDATA%\Islet\config.toml` and **reload live** as soon as yo
 | `[display]` | `monitor` (`"primary"` or 1-based index), `top_taskbar` (`"overlay"` or `"below"`) |
 | `[notch]` | `idle_width`, `idle_height`, `hover_zone_width`, `hover_zone_height` |
 | `[behavior]` | `expand_trigger` (`"hover"`/`"click"`), `hover_delay_ms`, `collapse_delay_ms`, `hotkey`, `hide_in_fullscreen`, `auto_hide`, `reduce_motion` |
-| `[appearance]` | `glass` (`false` = pitch black, `true` = frosted blur behind the exact notch shape), `album_tint` (default `false`) |
+| `[appearance]` | `glass` (`false` = pitch black, `true` = frosted blur behind the exact notch shape), `album_tint` (default `false`), `googly_eyes` (default `false`) |
 | `[startup]` | `autostart` (`true`/`false` — manages `HKCU\...\Run\Islet`) |
 | `[features]` | Toggle `media`, `tray`, `battery`, `privacy`, `claude`, `share`, `connectors` individually |
 | `[claude]` | `session_limit_tokens`, `weekly_limit_tokens`, `live_limits` (off by default), `pin` |

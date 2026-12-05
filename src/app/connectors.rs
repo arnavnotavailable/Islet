@@ -58,6 +58,7 @@ fn glyph_width(g: &Glyph) -> f32 {
         Glyph::Ring(..) => 16.0,
         Glyph::RingText(f, _) => 21.0 + format!("{}%", (f * 100.0).round() as u32).chars().count() as f32 * DIGIT_W,
         Glyph::ArtBars(_) => 22.0 + 11.0 + 17.0,
+        Glyph::Eyes => 5.2 * 4.0 + 2.2,
     }
 }
 

@@ -105,6 +105,11 @@ const BRIGHTNESS_MS: u32 = 150;
 /// Album tint fade: runs only while the colour changes.
 const TIMER_TINT: usize = 13;
 const TINT_SECS: f32 = 0.6;
+/// Googly eyes blinking: runs only for the blink.
+const TIMER_BLINK: usize = 14;
+/// One last look after the pointer stops, for moves the throttle skipped.
+const TIMER_LOOK: usize = 15;
+const BLINK_SECS: f32 = 0.2;
 /// Auto-hide: height (logical px) of the invisible strip at the top edge that
 /// brings the tucked notch back.
 const TUCK_ZONE_H: f32 = 4.0;
@@ -124,6 +129,17 @@ const HANDLE_H: f32 = 14.0;
 
 /// Window that the low-level mouse hook reports outside clicks to.
 static HOOK_TARGET: AtomicIsize = AtomicIsize::new(0);
+/// Googly eyes: the window to tell about pointer moves, and when it was last told.
+static EYES_TARGET: AtomicIsize = AtomicIsize::new(0);
+static EYES_LAST_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The pointer as the hook last saw it, packed x << 32 | y. The hook runs
+/// before the cursor moves, so `GetCursorPos` would lag one event behind.
+static EYES_PT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+/// Pointer moves reach the eyes at most this often.
+const EYES_MS: u32 = 16;
+const WM_APP_EYES: u32 = WM_APP + 4;
+const EYES_LOOK: usize = 0;
+const EYES_BLINK: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenKind {
@@ -268,6 +284,9 @@ pub struct App {
     down_handled: bool,
     hand: bool,
     hook: Option<HHOOK>,
+    /// Pointer hook for the googly eyes: installed only while they're on screen.
+    eyes_hook: Option<HHOOK>,
+    blink_t0: Option<std::time::Instant>,
     taskbar_created: u32,
     cfg_watch: HANDLE,
 }
@@ -365,6 +384,8 @@ impl App {
             down_handled: false,
             hand: false,
             hook: None,
+            eyes_hook: None,
+            blink_t0: None,
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             cfg_watch: HANDLE::default(),
         })
@@ -763,6 +784,7 @@ impl App {
         }
         crate::log!("fullscreen: {fs}");
         self.fullscreen = fs;
+        self.update_eyes();
         if fs {
             self.input(Input::Collapse);
         }
@@ -877,6 +899,7 @@ impl App {
         }
         if fx.mode_changed {
             self.on_mode_changed();
+            self.update_eyes();
         }
     }
 
@@ -1114,11 +1137,12 @@ impl App {
     fn sync(&mut self) {
         // Resting capsule: primary activity, secondary badge, privacy dots.
         let skip_morph = std::mem::take(&mut self.skip_capsule_morph);
-        let cap = self.build_capsule();
+        let mut cap = self.build_capsule();
         if cap != self.capsule {
             if !skip_morph {
                 self.morph_next[G_COMPACT] = true;
             }
+            (cap.gaze, cap.blink) = (self.capsule.gaze, self.capsule.blink);
             self.capsule = cap;
             if self.compact_kind == CompactKind::Capsule {
                 self.dirty[G_COMPACT] = ALL;
@@ -1164,6 +1188,7 @@ impl App {
         self.input(Input::ActivitiesChanged(ck != CompactKind::None));
         let buttons = ck == CompactKind::Alert && self.alert_view.alert.as_ref().is_some_and(|a| !a.actions.is_empty());
         self.input(Input::ActionablePill(buttons));
+        self.update_eyes();
         if self.machine.mode().is_open() {
             let tabs = self.tabs();
             if !tabs.contains(&self.open_kind) {
@@ -1259,8 +1284,17 @@ impl App {
         c.bar_color = self.player.tint();
         c.mic = !self.privacy_view.usage.mic.is_empty();
         c.cam = !self.privacy_view.usage.cam.is_empty();
+        // Googly eyes take a free side; music and other activities come first.
+        if self.cfg.googly_eyes {
+            if c.right == Glyph::None && !c.mic && !c.cam {
+                c.right = Glyph::Eyes;
+            } else if c.left == Glyph::None {
+                c.left = Glyph::Eyes;
+            }
+        }
         if matches!(p, Some(Act::Connector)) || matches!(s, Some(Act::Connector)) {
-            self.fit_connector_capsule(&mut c, s.is_some());
+            let split = s.is_some() || c.left == Glyph::Eyes || c.right == Glyph::Eyes;
+            self.fit_connector_capsule(&mut c, split);
         }
         c
     }
@@ -2379,6 +2413,7 @@ impl App {
         unsafe {
             let _ = ShowWindow(self.hwnd, if paused { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
+        self.update_eyes();
     }
 
     fn show_menu(&mut self, pt: POINT) {
@@ -2402,6 +2437,84 @@ impl App {
                 let _ = DestroyWindow(self.hwnd);
             },
             _ => {}
+        }
+    }
+
+    // ---- googly eyes ------------------------------------------------------------
+
+    /// The pointer hook runs only while the eyes are on screen.
+    fn update_eyes(&mut self) {
+        let want = self.compact_kind == CompactKind::Capsule
+            && self.capsule.eyes_at().is_some()
+            && !self.machine.mode().is_open()
+            && !self.fullscreen
+            && !self.paused;
+        if want && self.eyes_hook.is_none() {
+            EYES_TARGET.store(self.hwnd.0 as isize, Ordering::Relaxed);
+            EYES_PT.store(i64::MIN, Ordering::Relaxed);
+            unsafe {
+                let inst = GetModuleHandleW(None).ok();
+                self.eyes_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(eyes_hook), inst.map(|m| m.into()), 0).ok();
+            }
+            self.look();
+        } else if !want {
+            if let Some(h) = self.eyes_hook.take() {
+                unsafe {
+                    let _ = UnhookWindowsHookEx(h);
+                }
+            }
+        }
+    }
+
+    /// Points the pupils at the cursor; redraws only if they moved.
+    fn look(&mut self) {
+        let Some((ex, ey)) = self.capsule.eyes_at() else { return };
+        let packed = EYES_PT.load(Ordering::Relaxed);
+        let pt = if packed == i64::MIN {
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+            }
+            pt
+        } else {
+            POINT { x: (packed >> 32) as i32, y: packed as i32 }
+        };
+        let p = &self.placement;
+        let (cw, _) = self.capsule.size();
+        // The capsule is centred at the top of the canvas.
+        let sx = p.x as f32 + p.w as f32 * 0.5 + (ex - cw * 0.5) * p.scale;
+        let sy = p.y as f32 + ey * p.scale;
+        let (dx, dy) = (pt.x as f32 - sx, pt.y as f32 - sy);
+        let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+        // Full reach from about 120 px away; nearer, the pupils ease to the middle.
+        let reach = (dist / (120.0 * p.scale)).min(1.0);
+        let g = (dx / dist * reach, dy / dist * reach);
+        let old = self.capsule.gaze;
+        if (g.0 - old.0).abs() + (g.1 - old.1).abs() > 0.04 {
+            self.capsule.gaze = g;
+            self.redraw_capsule();
+        }
+    }
+
+    fn blink_tick(&mut self) {
+        let t = self.blink_t0.map(|t| t.elapsed().as_secs_f32() / BLINK_SECS).unwrap_or(1.0);
+        // Shut and open again: a quick triangle.
+        self.capsule.blink = if t < 1.0 { 1.0 - (t * 2.0 - 1.0).abs() } else { 0.0 };
+        if t >= 1.0 {
+            self.blink_t0 = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_BLINK);
+            }
+        }
+        self.redraw_capsule();
+    }
+
+    fn redraw_capsule(&mut self) {
+        if self.compact_kind == CompactKind::Capsule {
+            self.dirty[G_COMPACT] = ALL;
+            if !self.frames_on {
+                self.render();
+            }
         }
     }
 
@@ -2536,6 +2649,13 @@ impl App {
                     TIMER_CONFIG => self.reload_config(),
                     TIMER_METER => self.meter_tick(),
                     TIMER_TINT => self.tint_tick(),
+                    TIMER_BLINK => self.blink_tick(),
+                    TIMER_LOOK => {
+                        unsafe {
+                            let _ = KillTimer(Some(self.hwnd), TIMER_LOOK);
+                        }
+                        self.look();
+                    }
                     TIMER_TRAY => self.expire_tray(),
                     TIMER_FULLSCREEN => {
                         let fs = self.cfg.hide_fullscreen && game_mode::fullscreen_on(self.hwnd);
@@ -2588,6 +2708,17 @@ impl App {
                 }
                 // DefWindowProc frees the raw input buffer.
                 None
+            }
+            WM_APP_EYES => {
+                if self.eyes_hook.is_some() {
+                    if wp.0 == EYES_BLINK && self.blink_t0.is_none() {
+                        self.blink_t0 = Some(std::time::Instant::now());
+                        unsafe { SetTimer(Some(self.hwnd), TIMER_BLINK, 16, None) };
+                    }
+                    self.look();
+                    unsafe { SetTimer(Some(self.hwnd), TIMER_LOOK, EYES_MS * 3, None) };
+                }
+                Some(LRESULT(0))
             }
             WM_APP_MEDIA => {
                 if let Some(snap) = self.media.as_ref().map(|m| m.snapshot()) {
@@ -2747,6 +2878,11 @@ impl App {
             WM_DESTROY => {
                 self.remove_hook();
                 self.connectors = None;
+                if let Some(h) = self.eyes_hook.take() {
+                    unsafe {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                }
                 self.meter = None;
                 self.media = None;
                 self.fs_watch = None;
@@ -2904,6 +3040,30 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
         let target = HWND(HOOK_TARGET.load(Ordering::Relaxed) as *mut _);
         if WindowFromPoint(info.pt) != target {
             let _ = PostMessageW(Some(target), WM_APP_CLICK_OUTSIDE, WPARAM(0), LPARAM(0));
+        }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+/// Googly eyes: pointer moves (throttled) and clicks (a blink), posted to the
+/// window. Installed only while the eyes are on screen.
+unsafe extern "system" fn eyes_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let target = HWND(EYES_TARGET.load(Ordering::Relaxed) as *mut _);
+        match wp.0 as u32 {
+            WM_MOUSEMOVE => {
+                let info = &*(lp.0 as *const MSLLHOOKSTRUCT);
+                EYES_PT.store(((info.pt.x as i64) << 32) | (info.pt.y as u32 as i64), Ordering::Relaxed);
+                let last = EYES_LAST_MS.load(Ordering::Relaxed);
+                if info.time.wrapping_sub(last) >= EYES_MS {
+                    EYES_LAST_MS.store(info.time, Ordering::Relaxed);
+                    let _ = PostMessageW(Some(target), WM_APP_EYES, WPARAM(EYES_LOOK), LPARAM(0));
+                }
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                let _ = PostMessageW(Some(target), WM_APP_EYES, WPARAM(EYES_BLINK), LPARAM(0));
+            }
+            _ => {}
         }
     }
     CallNextHookEx(None, code, wp, lp)
