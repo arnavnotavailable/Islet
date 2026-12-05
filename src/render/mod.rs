@@ -31,6 +31,7 @@ mod hero;
 pub mod icons;
 pub mod shape;
 pub mod text;
+pub mod tint;
 
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
@@ -98,7 +99,7 @@ pub struct Renderer {
     /// while it morphs (index 2). Detached at rest.
     blur: [Option<IDCompositionGaussianBlurEffect>; 3],
     blur_on: [bool; 3],
-    _fill_surface: IDCompositionSurface,
+    fill_surface: IDCompositionSurface,
     upper: (IDCompositionVisual2, IDCompositionVisual2),
     lower: (IDCompositionVisual2, IDCompositionVisual2),
     /// Black above the screen's top edge, so a blurred notch stays solid
@@ -123,6 +124,8 @@ pub struct Renderer {
     outline: Option<Outline>,
     /// Frosted glass behind the content (glass mode only).
     glass: Option<glass::Glass>,
+    /// Colour of the body pieces: black, or the album tint.
+    body: D2D1_COLOR_F,
     hwnd: HWND,
 }
 
@@ -233,7 +236,7 @@ impl Renderer {
                 shape,
                 blur: [None, None, None],
                 blur_on: [false, false, false],
-                _fill_surface: fill_surface,
+                fill_surface,
                 upper,
                 lower,
                 cap,
@@ -251,6 +254,7 @@ impl Renderer {
                 canvas: (0, 0),
                 outline: None,
                 glass: None,
+                body: color::BODY,
                 hwnd,
             };
             r.resize(canvas, scale)?;
@@ -289,10 +293,10 @@ impl Renderer {
         for (i, visual) in self.ears.iter().enumerate() {
             let s = self.new_surface((e + 1) as u32, e as u32)?;
             let geo = shape::ear(&self.factory, e as f32, i == 1)?;
-            let brush = &self.brush;
+            let (brush, body) = (&self.brush, self.body);
             paint(&s, |dc, _| unsafe {
                 dc.Clear(Some(&color::CLEAR));
-                brush.SetColor(&color::BODY);
+                brush.SetColor(&body);
                 dc.FillGeometry(&geo, brush, None);
                 Ok(())
             })?;
@@ -324,13 +328,13 @@ impl Renderer {
     fn draw_corner(&self, rad: i32, right: bool) -> Result<IDCompositionSurface> {
         let n = (rad + 1) as u32;
         let s = self.new_surface(n, n)?;
-        let brush = &self.brush;
+        let (brush, body) = (&self.brush, self.body);
         let rf = rad as f32;
         // Disc centre: top-right of the left piece, top-left of the right piece.
         let cx = if right { 1.0 } else { rf };
         paint(&s, |dc, _| unsafe {
             dc.Clear(Some(&color::CLEAR));
-            brush.SetColor(&color::BODY);
+            brush.SetColor(&body);
             let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: 1.0 }, radiusX: rf, radiusY: rf };
             dc.FillEllipse(&e, brush);
             let col = if right { 0 } else { rad };
@@ -419,6 +423,25 @@ impl Renderer {
             }
         }
         Ok(())
+    }
+
+    /// Recolours the body (fills, ears, corners): a handful of tiny surfaces,
+    /// only while a tint changes.
+    pub fn set_body(&mut self, c: D2D1_COLOR_F) -> Result<()> {
+        if c == self.body {
+            return Ok(());
+        }
+        self.body = c;
+        paint(&self.fill_surface, |dc, _| {
+            unsafe { dc.Clear(Some(&c)) };
+            Ok(())
+        })?;
+        self.make_ears()?;
+        self.corner_cache.clear();
+        if self.corner_rad >= 0 {
+            self.make_corners(self.corner_rad)?;
+        }
+        unsafe { self.dcomp.Commit() }
     }
 
     /// Glass mode: hides the black body so the frosted backdrop shows through.
