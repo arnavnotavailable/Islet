@@ -38,7 +38,7 @@ pub fn qpc_freq() -> f64 {
     f.max(1) as f64
 }
 
-/// Windows "Animation effects" setting (Settings → Accessibility → Visual effects).
+/// Windows "Animation effects" setting (Settings -> Accessibility -> Visual effects).
 pub fn system_animations_enabled() -> bool {
     let mut on = BOOL(1);
     unsafe {
@@ -136,5 +136,18 @@ pub fn fatal(msg: &str) {
     let text = wide(msg);
     unsafe {
         MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Islet"), MB_OK | MB_ICONERROR);
+    }
+}
+
+/// Asks Windows to trim transient startup/init pages from our working set.
+pub fn trim_working_set() {
+    unsafe {
+        let proc = windows::Win32::System::Threading::GetCurrentProcess();
+        let _ = windows::Win32::System::Memory::SetProcessWorkingSetSizeEx(
+            proc,
+            usize::MAX,
+            usize::MAX,
+            windows::Win32::System::Memory::SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
     }
 }

@@ -34,6 +34,12 @@ pub struct Art {
     pub px: Vec<u8>,
 }
 
+impl std::fmt::Debug for Art {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Art").field("w", &self.w).field("h", &self.h).field("bytes", &self.px.len()).finish()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub active: bool,
@@ -399,7 +405,7 @@ fn read_session(s: &Session) -> Result<Snapshot> {
     Ok(snap)
 }
 
-fn decode_art(r: &IRandomAccessStreamReference, px: u32) -> Result<Art> {
+pub(crate) fn decode_art(r: &IRandomAccessStreamReference, px: u32) -> Result<Art> {
     unsafe {
         let stream = r.OpenReadAsync()?.join()?;
         let istream: IStream = CreateStreamOverRandomAccessStream(&stream)?;

@@ -479,7 +479,7 @@ fn throughput_loopback() {
 #[ignore]
 fn demo_against_running_app() {
     let port: u16 = std::env::var("ISLET_PORT").expect("ISLET_PORT").parse().unwrap();
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(180))).unwrap();
     s.set_nodelay(true).unwrap();
     let mut p = Phone::handshake(s, false).expect("handshake");

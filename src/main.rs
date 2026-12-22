@@ -1,17 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod sys;
 mod app;
 mod core;
 mod features;
 mod render;
-mod sys;
+mod snapshot;
 mod tray;
 mod ui;
 mod window;
 
 fn main() {
-    if let Err(e) = app::run() {
-        sys::fatal(&format!("Islet could not start.\n\n{e}"));
-        std::process::exit(1);
-    }
+    app::run();
 }

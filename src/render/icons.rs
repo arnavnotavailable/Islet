@@ -1,383 +1,52 @@
-//! Monoline icons drawn as Direct2D geometry: 1.75 px stroke, round caps and
-//! joins. Defined on a 24-unit grid and scaled to the requested size, with the
-//! stroke compensated so it stays 1.75 logical px at every size.
+//! Unified 24x24 monoline icon set (`stroke = 1.5`, round caps & joins) matching `draft.html`.
 
 use windows::core::Result;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
-use windows_numerics::{Matrix3x2, Vector2};
-
-pub const STROKE: f32 = 1.75;
+use windows_numerics::Vector2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
+    Music,
+    Calendar,
+    Sparkle,
+    Tray,
+    Controls,
+    Settings,
     Play,
     Pause,
     Prev,
     Next,
-    Headphones,
-    Note,
-    Back,
-    Pin,
-    Close,
-    Inbox,
-    Clipboard,
-    Text,
-    Camera,
-    Mic,
-    Moon,
     Speaker,
-    Mute,
-    Sun,
+    Muted,
+    Lyrics,
     Wifi,
     Bluetooth,
-    Contrast,
+    Moon,
+    Glass,
+    Bulk,
+    Eye,
     Snip,
     Lock,
-    Gear,
-    Sliders,
-    Search,
-    Glass,
-    CapsLock,
-    Offline,
-}
-
-struct Path<'a> {
-    sink: &'a ID2D1GeometrySink,
-    open: bool,
-}
-
-fn v(x: f32, y: f32) -> Vector2 {
-    Vector2 { X: x, Y: y }
-}
-
-impl Path<'_> {
-    fn m(&mut self, x: f32, y: f32) {
-        self.end(false);
-        unsafe { self.sink.BeginFigure(v(x, y), D2D1_FIGURE_BEGIN_HOLLOW) };
-        self.open = true;
-    }
-    fn l(&mut self, x: f32, y: f32) {
-        unsafe { self.sink.AddLine(v(x, y)) };
-    }
-    fn arc(&mut self, x: f32, y: f32, r: f32, cw: bool) {
-        unsafe {
-            self.sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: v(x, y),
-                size: D2D_SIZE_F { width: r, height: r },
-                rotationAngle: 0.0,
-                sweepDirection: if cw { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            })
-        };
-    }
-    fn circle(&mut self, cx: f32, cy: f32, r: f32) {
-        self.m(cx - r, cy);
-        self.arc(cx + r, cy, r, true);
-        self.arc(cx - r, cy, r, true);
-        self.end(true);
-    }
-    fn end(&mut self, closed: bool) {
-        if self.open {
-            unsafe { self.sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN }) };
-            self.open = false;
-        }
-    }
-}
-
-fn geometry(factory: &ID2D1Factory1, icon: Icon) -> Result<ID2D1PathGeometry1> {
-    unsafe {
-        let geo = factory.CreatePathGeometry()?;
-        let sink = geo.Open()?;
-        let mut p = Path { sink: &sink, open: false };
-        match icon {
-            Icon::Play => {
-                p.m(8.0, 5.5);
-                p.l(18.5, 12.0);
-                p.l(8.0, 18.5);
-                p.end(true);
-            }
-            Icon::Pause => {
-                p.m(9.0, 6.0);
-                p.l(9.0, 18.0);
-                p.m(15.0, 6.0);
-                p.l(15.0, 18.0);
-            }
-            Icon::Next => {
-                p.m(6.0, 6.5);
-                p.l(14.5, 12.0);
-                p.l(6.0, 17.5);
-                p.end(true);
-                p.m(18.0, 6.5);
-                p.l(18.0, 17.5);
-            }
-            Icon::Prev => {
-                p.m(18.0, 6.5);
-                p.l(9.5, 12.0);
-                p.l(18.0, 17.5);
-                p.end(true);
-                p.m(6.0, 6.5);
-                p.l(6.0, 17.5);
-            }
-            Icon::Headphones => {
-                p.m(4.5, 17.0);
-                p.l(4.5, 13.0);
-                p.arc(19.5, 13.0, 7.5, true);
-                p.l(19.5, 17.0);
-                p.m(4.5, 14.5);
-                p.l(7.0, 14.5);
-                p.l(7.0, 19.5);
-                p.l(4.5, 19.5);
-                p.end(true);
-                p.m(19.5, 14.5);
-                p.l(17.0, 14.5);
-                p.l(17.0, 19.5);
-                p.l(19.5, 19.5);
-                p.end(true);
-            }
-            Icon::Note => {
-                p.m(10.0, 17.0);
-                p.l(10.0, 6.0);
-                p.l(18.0, 4.5);
-                p.l(18.0, 15.5);
-                p.circle(8.0, 17.0, 2.2);
-                p.circle(16.0, 15.5, 2.2);
-            }
-            Icon::Back => {
-                p.m(14.5, 6.0);
-                p.l(8.5, 12.0);
-                p.l(14.5, 18.0);
-            }
-            Icon::Pin => {
-                // Push pin: head, body, needle.
-                p.m(9.0, 4.5);
-                p.l(15.0, 4.5);
-                p.m(10.0, 4.5);
-                p.l(10.0, 10.0);
-                p.l(7.0, 14.0);
-                p.l(17.0, 14.0);
-                p.l(14.0, 10.0);
-                p.l(14.0, 4.5);
-                p.m(12.0, 14.0);
-                p.l(12.0, 19.5);
-            }
-            Icon::Close => {
-                p.m(7.0, 7.0);
-                p.l(17.0, 17.0);
-                p.m(17.0, 7.0);
-                p.l(7.0, 17.0);
-            }
-            Icon::Inbox => {
-                p.m(4.0, 13.0);
-                p.l(7.5, 5.5);
-                p.l(16.5, 5.5);
-                p.l(20.0, 13.0);
-                p.l(20.0, 18.5);
-                p.l(4.0, 18.5);
-                p.end(true);
-                p.m(4.0, 13.0);
-                p.l(9.0, 13.0);
-                p.l(10.0, 15.0);
-                p.l(14.0, 15.0);
-                p.l(15.0, 13.0);
-                p.l(20.0, 13.0);
-            }
-            Icon::Camera => {
-                p.m(3.5, 7.0);
-                p.l(15.0, 7.0);
-                p.l(15.0, 17.0);
-                p.l(3.5, 17.0);
-                p.end(true);
-                p.m(15.0, 10.5);
-                p.l(20.5, 7.5);
-                p.l(20.5, 16.5);
-                p.l(15.0, 13.5);
-            }
-            Icon::Mic => {
-                p.m(9.0, 8.0);
-                p.l(9.0, 11.5);
-                p.arc(15.0, 11.5, 3.0, false);
-                p.l(15.0, 8.0);
-                p.arc(9.0, 8.0, 3.0, false);
-                p.end(true);
-                p.m(6.0, 11.5);
-                p.arc(18.0, 11.5, 6.0, false);
-                p.m(12.0, 17.5);
-                p.l(12.0, 20.5);
-            }
-            Icon::Moon => {
-                p.m(18.5, 14.5);
-                p.arc(9.5, 5.5, 7.5, true);
-                p.arc(18.5, 14.5, 5.5, false);
-                p.end(true);
-            }
-            Icon::Speaker | Icon::Mute => {
-                p.m(4.5, 9.5);
-                p.l(8.0, 9.5);
-                p.l(12.5, 5.5);
-                p.l(12.5, 18.5);
-                p.l(8.0, 14.5);
-                p.l(4.5, 14.5);
-                p.end(true);
-                if icon == Icon::Speaker {
-                    p.m(16.0, 9.0);
-                    p.arc(16.0, 15.0, 4.0, true);
-                    p.m(18.5, 6.0);
-                    p.arc(18.5, 18.0, 7.5, true);
-                } else {
-                    p.m(16.0, 9.5);
-                    p.l(21.0, 14.5);
-                    p.m(21.0, 9.5);
-                    p.l(16.0, 14.5);
-                }
-            }
-            Icon::Sun => {
-                p.circle(12.0, 12.0, 3.8);
-                for k in 0..8 {
-                    let a = k as f32 * std::f32::consts::FRAC_PI_4;
-                    let (s, c) = a.sin_cos();
-                    p.m(12.0 + c * 6.8, 12.0 + s * 6.8);
-                    p.l(12.0 + c * 8.8, 12.0 + s * 8.8);
-                }
-            }
-            Icon::CapsLock => {
-                // An outlined up arrow over a bar.
-                p.m(12.0, 4.0);
-                p.l(19.0, 11.5);
-                p.l(15.0, 11.5);
-                p.l(15.0, 16.0);
-                p.l(9.0, 16.0);
-                p.l(9.0, 11.5);
-                p.l(5.0, 11.5);
-                p.end(true);
-                p.m(9.0, 19.5);
-                p.l(15.0, 19.5);
-            }
-            Icon::Offline => {
-                // Wi-Fi arcs, struck through.
-                p.m(3.5, 9.5);
-                p.arc(20.5, 9.5, 12.0, true);
-                p.m(6.5, 12.8);
-                p.arc(17.5, 12.8, 7.8, true);
-                p.m(9.5, 16.0);
-                p.arc(14.5, 16.0, 3.6, true);
-                p.circle(12.0, 19.0, 0.6);
-                p.m(4.0, 4.0);
-                p.l(20.0, 20.0);
-            }
-            Icon::Wifi => {
-                p.m(3.5, 9.5);
-                p.arc(20.5, 9.5, 12.0, true);
-                p.m(6.5, 12.8);
-                p.arc(17.5, 12.8, 7.8, true);
-                p.m(9.5, 16.0);
-                p.arc(14.5, 16.0, 3.6, true);
-                p.circle(12.0, 19.0, 0.6);
-            }
-            Icon::Bluetooth => {
-                p.m(7.0, 8.0);
-                p.l(16.5, 16.0);
-                p.l(12.0, 20.0);
-                p.l(12.0, 4.0);
-                p.l(16.5, 8.0);
-                p.l(7.0, 16.0);
-            }
-            Icon::Contrast => {
-                p.circle(12.0, 12.0, 8.0);
-                p.m(12.0, 4.0);
-                p.l(12.0, 20.0);
-                p.m(12.0, 8.0);
-                p.l(15.5, 6.0);
-                p.m(12.0, 12.0);
-                p.l(19.0, 9.5);
-                p.m(12.0, 16.0);
-                p.l(18.0, 14.5);
-            }
-            Icon::Snip => {
-                p.circle(7.0, 17.0, 2.6);
-                p.circle(17.0, 17.0, 2.6);
-                p.m(8.8, 15.0);
-                p.l(17.0, 4.5);
-                p.m(15.2, 15.0);
-                p.l(7.0, 4.5);
-            }
-            Icon::Lock => {
-                p.m(6.0, 11.0);
-                p.l(18.0, 11.0);
-                p.l(18.0, 20.0);
-                p.l(6.0, 20.0);
-                p.end(true);
-                p.m(8.5, 11.0);
-                p.l(8.5, 8.0);
-                p.arc(15.5, 8.0, 3.5, true);
-                p.l(15.5, 11.0);
-            }
-            Icon::Gear => {
-                p.circle(12.0, 12.0, 3.0);
-                // Eight teeth around a ring.
-                for k in 0..8 {
-                    let a = k as f32 * std::f32::consts::FRAC_PI_4;
-                    let (s, c) = a.sin_cos();
-                    p.m(12.0 + c * 6.2, 12.0 + s * 6.2);
-                    p.l(12.0 + c * 8.6, 12.0 + s * 8.6);
-                }
-                p.circle(12.0, 12.0, 6.2);
-            }
-            Icon::Glass => {
-                // Two overlapping panes.
-                p.m(4.0, 4.5);
-                p.l(15.0, 4.5);
-                p.l(15.0, 15.5);
-                p.l(4.0, 15.5);
-                p.end(true);
-                p.m(9.0, 9.0);
-                p.l(20.0, 9.0);
-                p.l(20.0, 20.0);
-                p.l(9.0, 20.0);
-                p.end(true);
-            }
-            Icon::Search => {
-                p.circle(10.5, 10.5, 5.5);
-                p.m(14.5, 14.5);
-                p.l(19.5, 19.5);
-            }
-            Icon::Text => {
-                for (y, w) in [(7.0, 14.0), (11.0, 14.0), (15.0, 14.0), (19.0, 8.0)] {
-                    p.m(5.0, y - 1.0);
-                    p.l(5.0 + w, y - 1.0);
-                }
-            }
-            Icon::Clipboard => {
-                p.m(9.0, 5.5);
-                p.l(6.0, 5.5);
-                p.l(6.0, 20.0);
-                p.l(18.0, 20.0);
-                p.l(18.0, 5.5);
-                p.l(15.0, 5.5);
-                p.m(9.0, 4.0);
-                p.l(15.0, 4.0);
-                p.l(15.0, 7.0);
-                p.l(9.0, 7.0);
-                p.end(true);
-                p.m(9.0, 11.5);
-                p.l(15.0, 11.5);
-                p.m(9.0, 15.0);
-                p.l(13.0, 15.0);
-            }
-            Icon::Sliders => {
-                for (y, kx) in [(7.0, 9.0), (12.0, 15.0), (17.0, 10.0)] {
-                    p.m(4.0, y);
-                    p.l(kx - 2.0, y);
-                    p.m(kx + 2.0, y);
-                    p.l(20.0, y);
-                    p.circle(kx, y, 2.0);
-                }
-            }
-        }
-        p.end(false);
-        sink.Close()?;
-        Ok(geo)
-    }
+    Sleep,
+    Pin,
+    Close,
+    Check,
+    Camera,
+    Mic,
+    Battery,
+    Brightness,
+    Keyboard,
+    Phone,
+    Bell,
+    External,
+    ChevronLeft,
+    ChevronRight,
+    Plus,
+    Trash,
+    Clipboard,
+    Timer,
+    Monitor,
 }
 
 pub fn round_stroke(factory: &ID2D1Factory1) -> Result<ID2D1StrokeStyle1> {
@@ -394,119 +63,288 @@ pub fn round_stroke(factory: &ID2D1Factory1) -> Result<ID2D1StrokeStyle1> {
     unsafe { factory.CreateStrokeStyle(&props, None) }
 }
 
+/// Draws `icon` centered at `(cx, cy)` with box side `size` (logical px).
 #[allow(clippy::too_many_arguments)]
-/// Draws `icon` in a `size`×`size` box with its top-left at (`x`, `y`).
 pub fn draw(
     dc: &ID2D1DeviceContext,
     factory: &ID2D1Factory1,
     stroke: &ID2D1StrokeStyle1,
-    brush: &ID2D1SolidColorBrush,
+    brush: &ID2D1Brush,
     icon: Icon,
-    x: f32,
-    y: f32,
+    cx: f32,
+    cy: f32,
     size: f32,
-) -> Result<()> {
-    let geo = geometry(factory, icon)?;
-    let k = size / 24.0;
-    unsafe {
-        let mut saved = Matrix3x2::default();
-        dc.GetTransform(&mut saved);
-        let local = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x, M32: y };
-        dc.SetTransform(&(local * saved));
-        dc.DrawGeometry(&geo, brush, STROKE / k, stroke);
-        dc.SetTransform(&saved);
-    }
-    Ok(())
-}
+) {
+    let s = size / 24.0;
+    let ox = cx - size * 0.5;
+    let oy = cy - size * 0.5;
+    let p = |x: f32, y: f32| Vector2 { X: ox + x * s, Y: oy + y * s };
+    let sw = (1.65 * s).max(1.1);
 
-/// Battery: outline, terminal nub, fill for the charge level, and a bolt
-/// when charging. `x`, `y` is the top-left of a 24x12 body.
-#[allow(clippy::too_many_arguments)]
-pub fn battery(
-    dc: &ID2D1DeviceContext,
-    factory: &ID2D1Factory1,
-    brush: &ID2D1SolidColorBrush,
-    x: f32,
-    y: f32,
-    pct: u8,
-    charging: bool,
-    fill: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-) -> Result<()> {
-    use crate::render::color;
-    let rr = |x: f32, y: f32, w: f32, h: f32, r: f32| D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
-        radiusX: r,
-        radiusY: r,
+    let line = |x1: f32, y1: f32, x2: f32, y2: f32| unsafe {
+        dc.DrawLine(p(x1, y1), p(x2, y2), brush, sw, stroke);
     };
-    let (w, h) = (24.0, 12.0);
-    unsafe {
-        brush.SetColor(&color::with_alpha(color::TEXT, 0.45));
-        dc.DrawRoundedRectangle(&rr(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 3.5), brush, 1.5, None);
-        dc.FillRoundedRectangle(&rr(x + w + 1.0, y + 3.5, 2.0, 5.0, 1.0), brush);
-        let inner = (w - 5.0) * (pct.min(100) as f32 / 100.0);
-        if inner > 0.5 {
-            brush.SetColor(&fill);
-            dc.FillRoundedRectangle(&rr(x + 2.5, y + 2.5, inner.max(2.0), h - 5.0, 1.5), brush);
+    let circle = |x: f32, y: f32, r: f32| unsafe {
+        dc.DrawEllipse(&D2D1_ELLIPSE { point: p(x, y), radiusX: r * s, radiusY: r * s }, brush, sw, stroke);
+    };
+    let fill_circle = |x: f32, y: f32, r: f32| unsafe {
+        dc.FillEllipse(&D2D1_ELLIPSE { point: p(x, y), radiusX: r * s, radiusY: r * s }, brush);
+    };
+    let rrect = |x: f32, y: f32, w: f32, h: f32, r: f32| unsafe {
+        dc.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: ox + x * s, top: oy + y * s, right: ox + (x + w) * s, bottom: oy + (y + h) * s },
+                radiusX: r * s,
+                radiusY: r * s,
+            },
+            brush,
+            sw,
+            stroke,
+        );
+    };
+    let poly = |pts: &[(f32, f32)], closed: bool, filled: bool| {
+        if pts.len() < 2 {
+            return;
         }
-        if charging {
-            let geo = factory.CreatePathGeometry()?;
-            let s = geo.Open()?;
-            let (cx, cy) = (x + w * 0.5, y + h * 0.5);
-            s.BeginFigure(v(cx + 1.0, cy - 6.5), D2D1_FIGURE_BEGIN_FILLED);
-            for (dx, dy) in [(-4.0, 1.0), (-0.5, 1.0), (-1.0, 6.5), (4.0, -1.0), (0.5, -1.0)] {
-                s.AddLine(v(cx + dx, cy + dy));
+        unsafe {
+            let Ok(geo) = factory.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
+            sink.BeginFigure(p(pts[0].0, pts[0].1), if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+            for &(x, y) in &pts[1..] {
+                sink.AddLine(p(x, y));
             }
-            s.EndFigure(D2D1_FIGURE_END_CLOSED);
-            s.Close()?;
-            brush.SetColor(&color::BODY);
-            dc.DrawGeometry(&geo, brush, 2.0, None);
-            brush.SetColor(&color::TEXT);
-            dc.FillGeometry(&geo, brush, None);
-        }
-    }
-    Ok(())
-}
-
-/// Solid transport glyphs (play, pause, previous, next) for the player's
-/// main controls, with softly rounded corners.
-pub fn fill(dc: &ID2D1DeviceContext, factory: &ID2D1Factory1, brush: &ID2D1SolidColorBrush, icon: Icon, x: f32, y: f32, size: f32) -> Result<()> {
-    let k = size / 24.0;
-    let tri = |s: &ID2D1GeometrySink, pts: [(f32, f32); 3]| unsafe {
-        s.BeginFigure(v(x + pts[0].0 * k, y + pts[0].1 * k), D2D1_FIGURE_BEGIN_FILLED);
-        s.AddLine(v(x + pts[1].0 * k, y + pts[1].1 * k));
-        s.AddLine(v(x + pts[2].0 * k, y + pts[2].1 * k));
-        s.EndFigure(D2D1_FIGURE_END_CLOSED);
-    };
-    unsafe {
-        let geo = factory.CreatePathGeometry()?;
-        let s = geo.Open()?;
-        s.SetFillMode(D2D1_FILL_MODE_WINDING);
-        match icon {
-            Icon::Pause => {
-                for x0 in [6.5f32, 14.0] {
-                    s.BeginFigure(v(x + x0 * k, y + 5.0 * k), D2D1_FIGURE_BEGIN_FILLED);
-                    s.AddLine(v(x + (x0 + 3.5) * k, y + 5.0 * k));
-                    s.AddLine(v(x + (x0 + 3.5) * k, y + 19.0 * k));
-                    s.AddLine(v(x + x0 * k, y + 19.0 * k));
-                    s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+            if sink.Close().is_ok() {
+                if filled {
+                    dc.FillGeometry(&geo, brush, None);
+                } else {
+                    dc.DrawGeometry(&geo, brush, sw, stroke);
                 }
             }
-            Icon::Next => {
-                tri(&s, [(3.0, 6.5), (12.0, 12.0), (3.0, 17.5)]);
-                tri(&s, [(12.0, 6.5), (21.0, 12.0), (12.0, 17.5)]);
-            }
-            Icon::Prev => {
-                tri(&s, [(21.0, 6.5), (12.0, 12.0), (21.0, 17.5)]);
-                tri(&s, [(12.0, 6.5), (3.0, 12.0), (12.0, 17.5)]);
-            }
-            _ => tri(&s, [(7.0, 4.5), (19.5, 12.0), (7.0, 19.5)]),
         }
-        s.Close()?;
-        dc.FillGeometry(&geo, brush, None);
-        // A same-colour stroke with round joins softens the corners.
-        let props = D2D1_STROKE_STYLE_PROPERTIES1 { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
-        let round = factory.CreateStrokeStyle(&props, None)?;
-        dc.DrawGeometry(&geo, brush, 2.2 * k, &round);
+    };
+
+    match icon {
+        Icon::Music => {
+            line(9.0, 17.0, 9.0, 6.0);
+            line(9.0, 6.0, 19.0, 4.0);
+            line(19.0, 4.0, 19.0, 15.0);
+            circle(6.5, 17.5, 2.5);
+            circle(16.5, 15.5, 2.5);
+        }
+        Icon::Calendar => {
+            rrect(3.5, 5.0, 17.0, 15.5, 3.0);
+            line(3.5, 10.0, 20.5, 10.0);
+            line(8.0, 3.0, 8.0, 6.5);
+            line(16.0, 3.0, 16.0, 6.5);
+            fill_circle(8.5, 14.5, 1.0);
+            fill_circle(12.0, 14.5, 1.0);
+            fill_circle(15.5, 14.5, 1.0);
+        }
+        Icon::Sparkle => {
+            poly(
+                &[
+                    (12.0, 3.0),
+                    (14.3, 9.7),
+                    (21.0, 12.0),
+                    (14.3, 14.3),
+                    (12.0, 21.0),
+                    (9.7, 14.3),
+                    (3.0, 12.0),
+                    (9.7, 9.7),
+                ],
+                true,
+                false,
+            );
+        }
+        Icon::Tray => {
+            poly(&[(3.5, 13.0), (5.5, 5.5), (18.5, 5.5), (20.5, 13.0), (20.5, 19.0), (3.5, 19.0)], true, false);
+            poly(&[(3.5, 13.0), (8.5, 13.0), (9.8, 15.5), (14.2, 15.5), (15.5, 13.0), (20.5, 13.0)], false, false);
+        }
+        Icon::Controls => {
+            line(4.0, 7.0, 20.0, 7.0);
+            line(4.0, 17.0, 20.0, 17.0);
+            line(4.0, 12.0, 20.0, 12.0);
+            fill_circle(9.0, 7.0, 2.2);
+            fill_circle(15.0, 12.0, 2.2);
+            fill_circle(10.0, 17.0, 2.2);
+        }
+        Icon::Settings => {
+            circle(12.0, 12.0, 3.3);
+            circle(12.0, 12.0, 7.2);
+            for i in 0..8 {
+                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+                line(12.0 + a.cos() * 7.2, 12.0 + a.sin() * 7.2, 12.0 + a.cos() * 9.8, 12.0 + a.sin() * 9.8);
+            }
+        }
+        Icon::Play => {
+            poly(&[(7.5, 5.0), (19.5, 12.0), (7.5, 19.0)], true, true);
+        }
+        Icon::Pause => unsafe {
+            let rr1 = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: ox + 6.5 * s, top: oy + 5.0 * s, right: ox + 10.2 * s, bottom: oy + 19.0 * s },
+                radiusX: 1.5 * s,
+                radiusY: 1.5 * s,
+            };
+            let rr2 = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: ox + 13.8 * s, top: oy + 5.0 * s, right: ox + 17.5 * s, bottom: oy + 19.0 * s },
+                radiusX: 1.5 * s,
+                radiusY: 1.5 * s,
+            };
+            dc.FillRoundedRectangle(&rr1, brush);
+            dc.FillRoundedRectangle(&rr2, brush);
+        },
+        Icon::Prev => {
+            line(6.0, 6.0, 6.0, 18.0);
+            poly(&[(18.5, 6.0), (8.5, 12.0), (18.5, 18.0)], true, true);
+        }
+        Icon::Next => {
+            line(18.0, 6.0, 18.0, 18.0);
+            poly(&[(5.5, 6.0), (15.5, 12.0), (5.5, 18.0)], true, true);
+        }
+        Icon::Speaker => {
+            poly(&[(4.5, 9.0), (8.5, 9.0), (13.5, 5.0), (13.5, 19.0), (8.5, 15.0), (4.5, 15.0)], true, false);
+            poly(&[(16.5, 9.0), (18.0, 12.0), (16.5, 15.0)], false, false);
+            poly(&[(19.0, 6.5), (21.0, 12.0), (19.0, 17.5)], false, false);
+        }
+        Icon::Muted => {
+            poly(&[(4.5, 9.0), (8.5, 9.0), (13.5, 5.0), (13.5, 19.0), (8.5, 15.0), (4.5, 15.0)], true, false);
+            line(16.5, 9.5, 20.5, 14.5);
+            line(20.5, 9.5, 16.5, 14.5);
+        }
+        Icon::Lyrics => {
+            line(4.0, 6.0, 15.0, 6.0);
+            line(4.0, 11.0, 19.0, 11.0);
+            line(4.0, 16.0, 13.0, 16.0);
+            circle(18.0, 17.0, 2.0);
+            line(20.0, 17.0, 20.0, 13.0);
+        }
+        Icon::Wifi => {
+            fill_circle(12.0, 18.5, 1.3);
+            poly(&[(8.5, 15.0), (12.0, 13.2), (15.5, 15.0)], false, false);
+            poly(&[(5.5, 11.8), (12.0, 8.6), (18.5, 11.8)], false, false);
+            poly(&[(2.8, 8.6), (12.0, 4.5), (21.2, 8.6)], false, false);
+        }
+        Icon::Bluetooth => {
+            poly(&[(7.0, 8.0), (17.0, 16.0), (12.0, 20.5), (12.0, 3.5), (17.0, 8.0), (7.0, 16.0)], false, false);
+        }
+        Icon::Moon => {
+            poly(&[(16.5, 3.5), (11.0, 6.0), (8.0, 11.5), (9.5, 17.0), (14.5, 20.0), (19.5, 17.5), (15.0, 16.2), (12.8, 11.5), (14.2, 6.5)], true, false);
+        }
+        Icon::Glass => {
+            rrect(4.0, 4.0, 16.0, 16.0, 4.0);
+            line(8.0, 16.0, 16.0, 8.0);
+            line(8.0, 10.5, 10.5, 8.0);
+        }
+        Icon::Bulk => {
+            rrect(3.0, 5.0, 18.0, 14.0, 3.5);
+            line(12.0, 5.0, 12.0, 19.0);
+        }
+        Icon::Eye => {
+            poly(&[(2.5, 12.0), (7.0, 7.0), (12.0, 5.8), (17.0, 7.0), (21.5, 12.0), (17.0, 17.0), (12.0, 18.2), (7.0, 17.0)], true, false);
+            circle(12.0, 12.0, 2.8);
+        }
+        Icon::Snip => {
+            circle(7.0, 17.0, 2.5);
+            circle(17.0, 17.0, 2.5);
+            line(8.8, 15.2, 18.0, 5.5);
+            line(15.2, 15.2, 6.0, 5.5);
+        }
+        Icon::Lock => {
+            rrect(5.0, 10.5, 14.0, 10.0, 2.5);
+            poly(&[(8.0, 10.5), (8.0, 7.5), (9.5, 4.8), (14.5, 4.8), (16.0, 7.5), (16.0, 10.5)], false, false);
+            fill_circle(12.0, 15.5, 1.3);
+        }
+        Icon::Sleep => {
+            poly(&[(5.0, 7.0), (11.5, 7.0), (5.0, 15.0), (11.5, 15.0)], false, false);
+            poly(&[(14.0, 11.0), (19.0, 11.0), (14.0, 17.5), (19.0, 17.5)], false, false);
+        }
+        Icon::Pin => {
+            poly(&[(9.0, 4.0), (15.0, 4.0), (14.0, 10.5), (17.5, 13.5), (6.5, 13.5), (10.0, 10.5)], true, false);
+            line(12.0, 13.5, 12.0, 20.5);
+        }
+        Icon::Close => {
+            line(6.5, 6.5, 17.5, 17.5);
+            line(17.5, 6.5, 6.5, 17.5);
+        }
+        Icon::Check => {
+            poly(&[(5.0, 12.5), (10.0, 17.5), (19.0, 7.0)], false, false);
+        }
+        Icon::Camera => {
+            rrect(3.5, 7.0, 17.0, 12.5, 3.0);
+            circle(12.0, 13.2, 3.3);
+            line(8.5, 7.0, 10.0, 4.8);
+            line(10.0, 4.8, 14.0, 4.8);
+            line(14.0, 4.8, 15.5, 7.0);
+        }
+        Icon::Mic => {
+            rrect(9.0, 3.5, 6.0, 10.5, 3.0);
+            poly(&[(6.0, 11.5), (6.0, 14.0), (9.0, 17.0), (15.0, 17.0), (18.0, 14.0), (18.0, 11.5)], false, false);
+            line(12.0, 17.0, 12.0, 20.5);
+            line(8.5, 20.5, 15.5, 20.5);
+        }
+        Icon::Battery => {
+            rrect(3.0, 7.0, 16.5, 10.0, 2.5);
+            line(21.2, 10.0, 21.2, 14.0);
+        }
+        Icon::Brightness => {
+            circle(12.0, 12.0, 4.0);
+            for i in 0..8 {
+                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+                line(12.0 + a.cos() * 6.8, 12.0 + a.sin() * 6.8, 12.0 + a.cos() * 9.5, 12.0 + a.sin() * 9.5);
+            }
+        }
+        Icon::Keyboard => {
+            rrect(3.0, 6.0, 18.0, 12.0, 2.5);
+            line(6.5, 10.0, 8.0, 10.0);
+            line(11.0, 10.0, 12.5, 10.0);
+            line(15.5, 10.0, 17.0, 10.0);
+            line(7.5, 14.5, 16.5, 14.5);
+        }
+        Icon::Phone => {
+            rrect(7.0, 3.0, 10.0, 18.0, 2.5);
+            fill_circle(12.0, 17.8, 0.9);
+        }
+        Icon::Bell => {
+            poly(&[(6.0, 16.0), (6.0, 10.5), (8.0, 6.0), (12.0, 4.5), (16.0, 6.0), (18.0, 10.5), (18.0, 16.0), (20.0, 17.5), (4.0, 17.5)], true, false);
+            line(10.0, 20.0, 14.0, 20.0);
+        }
+        Icon::External => {
+            poly(&[(14.0, 4.5), (19.5, 4.5), (19.5, 10.0)], false, false);
+            line(19.5, 4.5, 10.5, 13.5);
+            poly(&[(11.0, 6.0), (5.5, 6.0), (5.5, 18.5), (18.0, 18.5), (18.0, 13.0)], false, false);
+        }
+        Icon::ChevronLeft => {
+            poly(&[(15.0, 6.0), (9.0, 12.0), (15.0, 18.0)], false, false);
+        }
+        Icon::ChevronRight => {
+            poly(&[(9.0, 6.0), (15.0, 12.0), (9.0, 18.0)], false, false);
+        }
+        Icon::Plus => {
+            line(12.0, 5.5, 12.0, 18.5);
+            line(5.5, 12.0, 18.5, 12.0);
+        }
+        Icon::Trash => {
+            line(4.5, 7.0, 19.5, 7.0);
+            rrect(6.5, 7.0, 11.0, 13.0, 2.0);
+            line(9.5, 4.5, 14.5, 4.5);
+            line(10.0, 11.0, 10.0, 16.5);
+            line(14.0, 11.0, 14.0, 16.5);
+        }
+        Icon::Clipboard => {
+            rrect(5.5, 5.5, 13.0, 15.0, 2.5);
+            rrect(9.0, 3.5, 6.0, 3.5, 1.2);
+        }
+        Icon::Timer => {
+            circle(12.0, 13.0, 7.2);
+            line(12.0, 13.0, 12.0, 9.0);
+            line(12.0, 13.0, 15.0, 14.5);
+            line(9.5, 3.2, 14.5, 3.2);
+        }
+        Icon::Monitor => {
+            rrect(3.0, 4.0, 18.0, 12.5, 2.5);
+            line(8.5, 20.0, 15.5, 20.0);
+            line(12.0, 16.5, 12.0, 20.0);
+        }
     }
-    Ok(())
 }

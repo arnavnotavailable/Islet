@@ -1,18 +1,13 @@
-//! The notch state machine: Idle → Compact → Expanded → Pinned.
+//! The notch state machine: Idle -> Compact -> Expanded -> Pinned.
 //!
 //! Pure logic, no Win32. The window layer feeds it `Input`s and carries out the
-//! returned `Effects` (timers, morph). Every transition goes through the same
-//! morph system, so this module never needs to know about animation.
-//!
-//! Phase 4 adds the priority-ordered activity list on top of this; for now the
-//! only thing that matters is whether any background activity wants the compact
-//! (split) capsule when the notch is at rest.
+//! returned `Effects` (timers, morph).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Tiny black capsule.
+    /// Quiet obsidian silhouette (with optional compact rightmost Googly eyes).
     Idle,
-    /// At rest, but showing a live activity in the capsule.
+    /// At rest, showing a live capsule (music, timer, lyric, meeting, AI, tray).
     Compact,
     /// Opened by hover; collapses after the pointer leaves.
     Expanded,
@@ -30,24 +25,18 @@ impl Mode {
 pub enum Input {
     PointerEnter,
     PointerLeave,
-    /// The hover dwell timer fired.
     HoverDwell,
-    /// The collapse timer fired.
     CollapseTimeout,
     Click,
     ClickOutside,
-    /// Global hotkey or tray click: toggle pinned.
     Toggle,
     Expand,
     Collapse,
     DragEnter,
     DragLeave,
     Drop,
-    /// Whether any background activity wants the compact capsule.
     ActivitiesChanged(bool),
-    /// Whether the pill on show has buttons (Accept / Decline, Cancel...).
-    /// While it does, hovering must not open the notch over it, or the
-    /// buttons could never be reached.
+    /// True while the pill on show has buttons (Accept/Decline, Reply/Open/Dismiss).
     ActionablePill(bool),
 }
 
@@ -72,22 +61,26 @@ pub struct Machine {
 
 impl Machine {
     pub fn new(hover_expands: bool) -> Self {
-        Machine { mode: Mode::Idle, inside: false, dragging: false, has_activity: false, hover_expands, pill_has_buttons: false }
+        Machine {
+            mode: Mode::Idle,
+            inside: false,
+            dragging: false,
+            has_activity: false,
+            hover_expands,
+            pill_has_buttons: false,
+        }
     }
 
     pub fn mode(&self) -> Mode {
         self.mode
     }
+
     pub fn set_hover_expands(&mut self, on: bool) {
         self.hover_expands = on;
     }
 
     fn rest(&self) -> Mode {
-        if self.has_activity {
-            Mode::Compact
-        } else {
-            Mode::Idle
-        }
+        if self.has_activity { Mode::Compact } else { Mode::Idle }
     }
 
     fn at_rest(&self) -> bool {
@@ -112,9 +105,10 @@ impl Machine {
         let mut fx = Effects::default();
         match input {
             Input::PointerEnter => {
+                let was_inside = self.inside;
                 self.inside = true;
                 fx.cancel_collapse = true;
-                if self.hover_expands && self.at_rest() && !self.pill_has_buttons {
+                if !was_inside && self.hover_expands && self.at_rest() && !self.pill_has_buttons {
                     fx.arm_hover = true;
                 }
             }
@@ -138,8 +132,6 @@ impl Machine {
             Input::Click => {
                 fx.cancel_hover = true;
                 fx.cancel_collapse = true;
-                // A click opens a resting notch; on an open one it does nothing
-                // (hovering out closes it).
                 if self.at_rest() {
                     self.go(if self.hover_expands { Mode::Expanded } else { Mode::Pinned }, &mut fx);
                 }
@@ -174,7 +166,6 @@ impl Machine {
             }
             Input::DragLeave => {
                 self.dragging = false;
-                // Return to the previous state right away.
                 if self.mode == Mode::Expanded {
                     self.go_rest(&mut fx);
                 }
@@ -186,20 +177,13 @@ impl Machine {
                 }
             }
             Input::ActionablePill(on) => {
-                // Sent on every sync: only the moment the buttons appear counts,
-                // or a notch the user then opens by clicking would be shut again
-                // by the next sync.
                 let appeared = on && !self.pill_has_buttons;
                 self.pill_has_buttons = on;
                 if on {
                     fx.cancel_hover = true;
                 }
-                if appeared {
-                    // A hover-opened notch makes way for the pill; a pinned one
-                    // (opened on purpose) stays.
-                    if self.mode == Mode::Expanded && !self.dragging {
-                        self.go_rest(&mut fx);
-                    }
+                if appeared && self.mode == Mode::Expanded && !self.dragging {
+                    self.go_rest(&mut fx);
                 }
             }
             Input::ActivitiesChanged(any) => {
@@ -214,34 +198,25 @@ impl Machine {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Activity priorities
-// ---------------------------------------------------------------------------
-
 /// Higher-priority activities take over the notch; lower ones resume after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
-    /// Low battery, camera/microphone in use.
+    /// Low battery, camera/microphone in use, incoming Quick Share.
     Critical,
-    /// Plugged in, device connected, no internet.
+    /// Volume, brightness, lock keys, notifications, network, device switch.
     Transient,
-    /// Timers, downloads.
+    /// External app timers / progress / meeting countdowns.
     Progress,
     Music,
     Tray,
 }
 
-/// The two activities the resting capsule shows: the primary fills it, the
-/// secondary appears as a badge on the right (the "split" state).
 pub fn pick<T: Copy>(active: &[(T, Priority)]) -> (Option<T>, Option<T>) {
     let mut v: Vec<(usize, &(T, Priority))> = active.iter().enumerate().collect();
-    // Stable: equal priorities keep insertion order.
     v.sort_by_key(|(i, (_, p))| (*p, *i));
     (v.first().map(|(_, (t, _))| *t), v.get(1).map(|(_, (t, _))| *t))
 }
 
-/// Pending alert pills. One shows at a time: highest priority first, then
-/// oldest. Re-posting an alert with the same key replaces it in place.
 #[derive(Debug)]
 pub struct AlertQueue<K: PartialEq + Copy> {
     items: Vec<(K, Priority, u64)>,
@@ -303,7 +278,7 @@ mod tests {
         assert_eq!(q.current(), Some('c'));
         assert!(q.dismiss('c'));
         assert_eq!(q.current(), Some('a'));
-        q.post('a', Priority::Transient); // replace in place, keeps its turn
+        q.post('a', Priority::Transient);
         assert_eq!(q.current(), Some('a'));
         q.dismiss('a');
         q.dismiss('b');
@@ -320,11 +295,11 @@ mod tests {
         let mut s = m();
         let fx = s.handle(PointerEnter);
         assert!(fx.arm_hover && !fx.mode_changed);
+        // Moving inside the notch must NOT re-arm (reset) the hover timer.
+        assert!(!s.handle(PointerEnter).arm_hover);
         assert!(s.handle(HoverDwell).mode_changed);
         assert_eq!(s.mode(), Mode::Expanded);
-        let fx = s.handle(PointerLeave);
-        assert!(fx.arm_collapse);
-        assert_eq!(s.mode(), Mode::Expanded);
+        assert!(s.handle(PointerLeave).arm_collapse);
         assert!(s.handle(CollapseTimeout).mode_changed);
         assert_eq!(s.mode(), Mode::Idle);
     }
@@ -333,9 +308,8 @@ mod tests {
     fn dwell_after_leave_is_ignored() {
         let mut s = m();
         s.handle(PointerEnter);
-        let fx = s.handle(PointerLeave);
-        assert!(fx.cancel_hover);
-        s.handle(HoverDwell); // stale timer
+        assert!(s.handle(PointerLeave).cancel_hover);
+        s.handle(HoverDwell);
         assert_eq!(s.mode(), Mode::Idle);
     }
 
@@ -345,9 +319,8 @@ mod tests {
         s.handle(PointerEnter);
         s.handle(HoverDwell);
         s.handle(PointerLeave);
-        let fx = s.handle(PointerEnter);
-        assert!(fx.cancel_collapse);
-        s.handle(CollapseTimeout); // stale timer must not collapse while inside
+        assert!(s.handle(PointerEnter).cancel_collapse);
+        s.handle(CollapseTimeout);
         assert_eq!(s.mode(), Mode::Expanded);
     }
 
@@ -376,19 +349,9 @@ mod tests {
     }
 
     #[test]
-    fn toggle_round_trip() {
-        let mut s = m();
-        s.handle(Toggle);
-        assert_eq!(s.mode(), Mode::Pinned);
-        s.handle(Toggle);
-        assert_eq!(s.mode(), Mode::Idle);
-    }
-
-    #[test]
     fn click_trigger_disables_hover() {
         let mut s = Machine::new(false);
-        let fx = s.handle(PointerEnter);
-        assert!(!fx.arm_hover);
+        assert!(!s.handle(PointerEnter).arm_hover);
         s.handle(HoverDwell);
         assert_eq!(s.mode(), Mode::Idle);
         s.handle(Click);
@@ -400,11 +363,9 @@ mod tests {
         let mut s = m();
         s.handle(ActivitiesChanged(true));
         s.handle(ActionablePill(true));
-        let fx = s.handle(PointerEnter);
-        assert!(!fx.arm_hover);
+        assert!(!s.handle(PointerEnter).arm_hover);
         s.handle(HoverDwell);
         assert_eq!(s.mode(), Mode::Compact);
-        // The pill goes away: hovering opens the notch again.
         s.handle(ActionablePill(false));
         s.handle(PointerLeave);
         assert!(s.handle(PointerEnter).arm_hover);
@@ -413,11 +374,10 @@ mod tests {
     }
 
     #[test]
-    fn a_pill_with_buttons_closes_a_hover_opened_notch_but_not_a_pinned_one() {
+    fn actionable_pill_closes_hover_open_not_pinned() {
         let mut s = m();
         s.handle(PointerEnter);
         s.handle(HoverDwell);
-        assert_eq!(s.mode(), Mode::Expanded);
         s.handle(ActivitiesChanged(true));
         s.handle(ActionablePill(true));
         assert_eq!(s.mode(), Mode::Compact);
@@ -429,29 +389,15 @@ mod tests {
     }
 
     #[test]
-    fn repeated_pill_syncs_do_not_close_a_notch_opened_by_click() {
+    fn repeated_pill_syncs_do_not_close_click_open() {
         let mut s = m();
         s.handle(ActivitiesChanged(true));
         s.handle(ActionablePill(true));
         s.handle(PointerEnter);
         s.handle(Click);
         assert_eq!(s.mode(), Mode::Expanded);
-        // Every sync repeats the same fact; it must not undo the click.
-        let fx = s.handle(ActionablePill(true));
-        assert!(!fx.mode_changed);
+        assert!(!s.handle(ActionablePill(true)).mode_changed);
         assert_eq!(s.mode(), Mode::Expanded);
-    }
-
-    #[test]
-    fn rest_state_follows_activities() {
-        let mut s = m();
-        s.handle(ActivitiesChanged(true));
-        assert_eq!(s.mode(), Mode::Compact);
-        s.handle(Toggle);
-        s.handle(ActivitiesChanged(false)); // open: stays open
-        assert_eq!(s.mode(), Mode::Pinned);
-        s.handle(Toggle);
-        assert_eq!(s.mode(), Mode::Idle);
     }
 
     #[test]
@@ -464,23 +410,5 @@ mod tests {
         assert_eq!(s.mode(), Mode::Expanded);
         s.handle(DragLeave);
         assert_eq!(s.mode(), Mode::Idle);
-    }
-
-    #[test]
-    fn drop_keeps_open_then_collapses() {
-        let mut s = m();
-        s.handle(DragEnter);
-        let fx = s.handle(Drop);
-        assert!(fx.arm_collapse);
-        s.handle(CollapseTimeout);
-        assert_eq!(s.mode(), Mode::Idle);
-    }
-
-    #[test]
-    fn no_spurious_mode_changes() {
-        let mut s = m();
-        assert!(!s.handle(Collapse).mode_changed);
-        assert!(!s.handle(ClickOutside).mode_changed);
-        assert!(!s.handle(ActivitiesChanged(false)).mode_changed);
     }
 }

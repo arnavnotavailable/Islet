@@ -1,7 +1,4 @@
-//! Notification-area icon and the shared context menu.
-//!
-//! The icon is drawn at runtime (an orange capsule), so there is no .ico asset
-//! to ship or decode. It is re-added when Explorer restarts (`TaskbarCreated`).
+//! Notification-area icon (brushed gold capsule) and context menu.
 
 use crate::sys::wide;
 use windows::core::{w, Result, PCWSTR};
@@ -16,9 +13,11 @@ const TRAY_ID: u32 = 1;
 
 pub const CMD_SETTINGS: u32 = 100;
 pub const CMD_PAUSE: u32 = 101;
+pub const CMD_QUIT: u32 = 102;
 pub const CMD_AUTO_HIDE: u32 = 103;
 pub const CMD_HIDE_FULLSCREEN: u32 = 104;
-pub const CMD_QUIT: u32 = 102;
+pub const CMD_BULK_MODE: u32 = 105;
+pub const CMD_GLASS: u32 = 106;
 
 pub struct Tray {
     hwnd: HWND,
@@ -51,7 +50,6 @@ impl Tray {
         nid
     }
 
-    /// (Re-)adds the icon. Called at startup and on `TaskbarCreated`.
     pub fn add(&mut self) {
         let nid = self.data();
         unsafe {
@@ -60,6 +58,10 @@ impl Tray {
                 let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
             }
         }
+    }
+
+    pub fn is_added(&self) -> bool {
+        self.added
     }
 }
 
@@ -77,13 +79,22 @@ impl Drop for Tray {
     }
 }
 
-/// Shows the context menu at `pt` and returns the chosen command (0 = none).
-pub fn show_menu(hwnd: HWND, pt: POINT, paused: bool, auto_hide: bool, hide_fullscreen: bool) -> u32 {
+pub fn show_menu(
+    hwnd: HWND,
+    pt: POINT,
+    paused: bool,
+    bulk_mode: bool,
+    glass: bool,
+    auto_hide: bool,
+    hide_fullscreen: bool,
+) -> u32 {
     let check = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, w!("Settings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, check(bulk_mode), CMD_BULK_MODE as usize, w!("Bulk mode"));
+        let _ = AppendMenuW(menu, check(glass), CMD_GLASS as usize, w!("Glass mode"));
         let _ = AppendMenuW(menu, check(auto_hide), CMD_AUTO_HIDE as usize, w!("Auto-hide notch"));
         let _ = AppendMenuW(menu, check(hide_fullscreen), CMD_HIDE_FULLSCREEN as usize, w!("Hide in games && fullscreen"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -91,7 +102,6 @@ pub fn show_menu(hwnd: HWND, pt: POINT, paused: bool, auto_hide: bool, hide_full
         let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE as usize, pause);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, w!("Quit Islet"));
-        // Required so the menu closes when the user clicks elsewhere.
         let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenuEx(
             menu,
@@ -107,8 +117,6 @@ pub fn show_menu(hwnd: HWND, pt: POINT, paused: bool, auto_hide: bool, hide_full
     }
 }
 
-/// A native popup menu at `pt`. `items`: (command id, label, enabled);
-/// id 0 is a separator. Returns the chosen id, or 0.
 pub fn popup(hwnd: HWND, pt: POINT, items: &[(u32, &str, bool)]) -> u32 {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
@@ -129,7 +137,7 @@ pub fn popup(hwnd: HWND, pt: POINT, items: &[(u32, &str, bool)]) -> u32 {
     }
 }
 
-/// Draws a small orange capsule with 4×4 supersampling into a 32-bpp icon.
+/// 4x4 supersampled brushed-gold capsule icon (#F8CE5E).
 fn make_icon(size: u32) -> Result<HICON> {
     let s = size as i32;
     let (bw, bh) = (size as f32 * 0.86, size as f32 * 0.44);
@@ -141,7 +149,6 @@ fn make_icon(size: u32) -> Result<HICON> {
             for sx in 0..4 {
                 let x = px + (sx as f32 + 0.5) / 4.0;
                 let y = py + (sy as f32 + 0.5) / 4.0;
-                // Signed distance to a capsule (rounded box with full radius).
                 let qx = ((x - cx).abs() - (bw * 0.5 - r)).max(0.0);
                 let qy = ((y - cy).abs() - (bh * 0.5 - r)).max(0.0);
                 if qx * qx + qy * qy <= r * r {
@@ -170,8 +177,8 @@ fn make_icon(size: u32) -> Result<HICON> {
         for y in 0..s {
             for x in 0..s {
                 let a = (coverage(x as f32, y as f32) * 255.0).round() as u32;
-                // Straight (non-premultiplied) BGRA, #D97757.
-                px[(y * s + x) as usize] = (a << 24) | (0xD9 << 16) | (0x77 << 8) | 0x57;
+                // Champagne gold #F8CE5E
+                px[(y * s + x) as usize] = (a << 24) | (0xF8 << 16) | (0xCE << 8) | 0x5E;
             }
         }
         let mask = CreateBitmap(s, s, 1, 1, None);

@@ -694,7 +694,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
         let p1 = unique_path(&dir, "a.txt", &[]);
         assert_eq!(p1.file_name().unwrap(), "a (1).txt");
-        let p2 = unique_path(&dir, "a.txt", &[p1.clone()]);
+        let p2 = unique_path(&dir, "a.txt", std::slice::from_ref(&p1));
         assert_eq!(p2.file_name().unwrap(), "a (2).txt");
         assert_eq!(unique_path(&dir, "b.txt", &[]).file_name().unwrap(), "b.txt");
         let _ = std::fs::remove_dir_all(&dir);

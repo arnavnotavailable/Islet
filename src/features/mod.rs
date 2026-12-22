@@ -1,11 +1,15 @@
+pub mod ai_limits;
 pub mod audio;
 pub mod battery;
+pub mod calendar;
 pub mod claude_usage;
 pub mod connectors;
 pub mod dnd;
 pub mod game_mode;
 pub mod http;
+pub mod lyrics;
 pub mod media;
+pub mod notifications;
 pub mod osd;
 pub mod privacy;
 pub mod share;

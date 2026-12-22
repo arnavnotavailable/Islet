@@ -13,7 +13,7 @@ pub mod mdns;
 pub mod pb;
 pub mod session;
 
-pub use session::{Event, Offer};
+pub use session::Event;
 
 use session::{Cmd, Host};
 use std::collections::{HashMap, VecDeque};

@@ -12,7 +12,7 @@
 //! fails the widget quietly falls back to the local numbers.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -135,11 +135,12 @@ impl Logs {
         let horizon = now_unix_ms() - WEEK_MS - SESSION_MS;
         let mut files = Vec::new();
         collect(&self.root, &mut files, 0);
+        let mut line_buf = String::with_capacity(4096);
         for (path, modified) in files {
             if modified < horizon {
                 continue;
             }
-            let off = self.offsets.get(&path).copied().unwrap_or(0);
+            let mut off = self.offsets.get(&path).copied().unwrap_or(0);
             let Ok(mut f) = std::fs::File::open(&path) else { continue };
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             if len <= off {
@@ -151,21 +152,27 @@ impl Logs {
             if f.seek(SeekFrom::Start(off)).is_err() {
                 continue;
             }
-            let mut buf = Vec::with_capacity((len - off) as usize);
-            if f.take(len - off).read_to_end(&mut buf).is_err() {
-                continue;
-            }
-            // Only consume whole lines; a partial last line is read next time.
-            let end = buf.iter().rposition(|&c| c == b'\n').map(|i| i + 1).unwrap_or(0);
-            for line in String::from_utf8_lossy(&buf[..end]).lines() {
-                if let Some((ts, tokens, id)) = parse_line(line) {
-                    if ts < horizon || (!id.is_empty() && !self.seen.insert(id)) {
-                        continue;
+            let mut reader = BufReader::with_capacity(16 * 1024, f);
+            loop {
+                line_buf.clear();
+                match reader.read_line(&mut line_buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if !line_buf.ends_with('\n') {
+                            break;
+                        }
+                        off += n as u64;
+                        if let Some((ts, tokens, id)) = parse_line(&line_buf) {
+                            if ts < horizon || (!id.is_empty() && !self.seen.insert(id)) {
+                                continue;
+                            }
+                            self.entries.push((ts, tokens));
+                        }
                     }
-                    self.entries.push((ts, tokens));
+                    Err(_) => break,
                 }
             }
-            self.offsets.insert(path, off + end as u64);
+            self.offsets.insert(path, off);
         }
         self.entries.retain(|(ts, _)| *ts >= horizon);
         self.entries.sort_unstable_by_key(|(ts, _)| *ts);
@@ -389,13 +396,18 @@ pub fn fmt_tokens(t: u64) -> String {
 
 /// "resets in 2h 14m" from a Unix ms deadline.
 pub fn fmt_reset(at: i64) -> String {
+    format!("resets in {}", fmt_reset_short(at))
+}
+
+/// Compact "2h 14m", "3d 6h", "18m" from a Unix ms deadline.
+pub fn fmt_reset_short(at: i64) -> String {
     let m = ((at - now_unix_ms()).max(0) / 60_000) as u64;
     if m >= 24 * 60 {
-        format!("resets in {}d {}h", m / 1440, (m % 1440) / 60)
+        format!("{}d {}h", m / 1440, (m % 1440) / 60)
     } else if m >= 60 {
-        format!("resets in {}h {}m", m / 60, m % 60)
+        format!("{}h {}m", m / 60, m % 60)
     } else {
-        format!("resets in {m}m")
+        format!("{m}m")
     }
 }
 

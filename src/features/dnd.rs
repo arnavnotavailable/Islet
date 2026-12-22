@@ -310,11 +310,19 @@ pub fn files_object(paths: &[PathBuf]) -> Result<IDataObject> {
     unsafe {
         let mut pidls: Vec<*const ITEMIDLIST> = Vec::new();
         for p in paths {
-            let w = crate::sys::wide(&p.to_string_lossy());
+            if !p.exists() {
+                continue;
+            }
+            let raw = p.to_string_lossy();
+            let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+            let w = crate::sys::wide(clean);
             let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-            if SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None).is_ok() {
+            if SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
                 pidls.push(pidl);
             }
+        }
+        if pidls.is_empty() {
+            return Err(windows::core::Error::from(E_INVALIDARG));
         }
         let arr = SHCreateShellItemArrayFromIDLists(&pidls);
         for p in pidls {
@@ -541,5 +549,33 @@ mod tests {
         assert_eq!(safe_name("a:b?.txt"), "a_b_.txt");
         assert_eq!(safe_name("  ..  "), "item");
         assert_eq!(safe_name("ok.png"), "ok.png");
+    }
+
+    #[test]
+    fn files_object_exposes_hdrop_and_copy_preference() {
+        unsafe {
+            let _ = OleInitialize(None);
+        }
+        let dir = std::env::temp_dir().join(format!("islet-dnd-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, b"hello islet").unwrap();
+
+        let obj = files_object(std::slice::from_ref(&file)).expect("files_object failed");
+        assert!(has(&obj, CF_HDROP, TYMED_HGLOBAL), "CF_HDROP missing from shell IDataObject");
+        let extracted = unsafe { read_hdrop(&obj) }.expect("read_hdrop failed");
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(extracted[0].file_name(), file.file_name());
+
+        let bytes = unsafe { get_bytes(&obj, cf("Preferred DropEffect"), -1) }
+            .expect("Preferred DropEffect should be stored on shell IDataObject");
+        assert!(bytes.len() >= 4);
+        let eff = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        assert_eq!(eff, DROPEFFECT_COPY.0, "expected Preferred DropEffect = COPY");
+
+        // Non-existent path must cleanly return Err rather than panic.
+        assert!(files_object(&[dir.join("missing-does-not-exist.txt")]).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

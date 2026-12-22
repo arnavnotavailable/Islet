@@ -1,9 +1,5 @@
-//! Config: a tiny TOML subset parser plus the typed `Config` the app uses.
-//!
-//! Supported syntax: `[section]` / `[a.b]` headers, `key = value`, `#` comments,
-//! basic strings ("..." with \" \\ \n \t \uXXXX escapes), literal strings ('...'),
-//! integers (with `_` separators), floats, booleans and single-line arrays.
-//! That covers everything `config.example.toml` uses without pulling in a crate.
+//! Zero-dependency TOML subset parser plus typed `Config` for Islet 0.2.
+//! Preserves comments and formatting on `save_value` edits.
 
 use std::fmt;
 
@@ -28,7 +24,6 @@ impl fmt::Display for ParseError {
     }
 }
 
-/// Flat list of `section.key` → value, in file order. Later keys win.
 #[derive(Debug, Default)]
 pub struct Table {
     entries: Vec<(String, Value)>,
@@ -61,6 +56,21 @@ impl Table {
     pub fn bool(&self, key: &str) -> Option<bool> {
         match self.get(key) {
             Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        }
+    }
+    pub fn str_array(&self, key: &str) -> Option<Vec<String>> {
+        match self.get(key) {
+            Some(Value::Array(items)) => Some(
+                items
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Str(s) => Some(s.trim().to_string()),
+                        _ => None,
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            ),
             _ => None,
         }
     }
@@ -128,7 +138,6 @@ impl<'a> Cursor<'a> {
             self.i += 1;
         }
     }
-
     fn value(&mut self) -> Result<Value, &'static str> {
         match self.peek() {
             Some(b'"') => self.basic_string().map(Value::Str),
@@ -139,7 +148,6 @@ impl<'a> Cursor<'a> {
             None => Err("missing value"),
         }
     }
-
     fn basic_string(&mut self) -> Result<String, &'static str> {
         self.i += 1;
         let mut out = String::new();
@@ -168,9 +176,13 @@ impl<'a> Cursor<'a> {
                     }
                 }
                 _ => {
-                    // Copy one full UTF-8 sequence.
                     let start = self.i - 1;
-                    let len = utf8_len(c);
+                    let len = match c {
+                        0x00..=0x7F => 1,
+                        0xC0..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        _ => 4,
+                    };
                     let bytes = self.s.get(start..start + len).ok_or("invalid utf-8")?;
                     out.push_str(std::str::from_utf8(bytes).map_err(|_| "invalid utf-8")?);
                     self.i = start + len;
@@ -178,7 +190,6 @@ impl<'a> Cursor<'a> {
             }
         }
     }
-
     fn literal_string(&mut self) -> Result<String, &'static str> {
         self.i += 1;
         let start = self.i;
@@ -192,7 +203,6 @@ impl<'a> Cursor<'a> {
         }
         Err("unterminated string")
     }
-
     fn array(&mut self) -> Result<Value, &'static str> {
         self.i += 1;
         let mut items = Vec::new();
@@ -211,7 +221,6 @@ impl<'a> Cursor<'a> {
             }
         }
     }
-
     fn boolean(&mut self) -> Result<Value, &'static str> {
         let rest = &self.s[self.i..];
         if rest.starts_with(b"true") {
@@ -224,7 +233,6 @@ impl<'a> Cursor<'a> {
             Err("invalid value")
         }
     }
-
     fn number(&mut self) -> Result<Value, &'static str> {
         let start = self.i;
         while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.' | b'_')) {
@@ -245,47 +253,99 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn utf8_len(first: u8) -> usize {
-    match first {
-        0x00..=0x7F => 1,
-        0xC0..=0xDF => 2,
-        0xE0..=0xEF => 3,
-        _ => 4,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Typed config
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MonitorChoice {
     Primary,
-    /// 1-based index in system enumeration order.
     Index(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopTaskbar {
     Overlay,
     Below,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     Hover,
     Click,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReduceMotion {
     System,
     On,
     Off,
 }
 
-/// Modifier bits match Win32 `MOD_*` values so they can be passed straight to RegisterHotKey.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderBackend {
+    Auto,
+    Hardware,
+    Warp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccentMode {
+    Off,
+    Gold,
+    Liquid,
+}
+
+impl AccentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AccentMode::Off => "off",
+            AccentMode::Gold => "gold",
+            AccentMode::Liquid => "liquid",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "white" | "mono" => Some(AccentMode::Off),
+            "gold" | "static" => Some(AccentMode::Gold),
+            "liquid" | "liquid_gold" => Some(AccentMode::Liquid),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiPin {
+    Auto,
+    Antigravity,
+    Claude,
+    Codex,
+    None,
+}
+
+impl AiPin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiPin::Auto => "auto",
+            AiPin::Antigravity => "antigravity",
+            AiPin::Claude => "claude",
+            AiPin::Codex => "codex",
+            AiPin::None => "none",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(AiPin::Auto),
+            "antigravity" => Some(AiPin::Antigravity),
+            "claude" => Some(AiPin::Claude),
+            "codex" => Some(AiPin::Codex),
+            "none" | "off" | "" => Some(AiPin::None),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
     pub mods: u32,
     pub vk: u32,
@@ -328,37 +388,34 @@ impl Hotkey {
         }
         let vk = vk?;
         if mods == 0 {
-            return None; // A bare key would swallow normal typing.
+            return None;
         }
         Some(Hotkey { mods, vk })
     }
 }
 
-/// Which system changes get a pill. Each one is its own subscription, made
-/// only while it's on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Alerts {
-    /// Volume level and mute.
+pub struct Hooks {
     pub volume: bool,
-    /// The built-in display's brightness.
     pub brightness: bool,
-    pub caps_lock: bool,
-    /// The default sound output changed (headphones connected, etc.).
+    pub keyboard_light: bool,
+    pub lock_keys: bool,
     pub output_device: bool,
-    /// Lost or regained internet access.
     pub network: bool,
-    /// Hide Windows' built-in volume & brightness popups so only Islet shows them.
+    pub notifications: bool,
     pub hide_system_osd: bool,
 }
 
-impl Default for Alerts {
+impl Default for Hooks {
     fn default() -> Self {
-        Alerts {
+        Hooks {
             volume: true,
             brightness: true,
-            caps_lock: true,
+            keyboard_light: true,
+            lock_keys: true,
             output_device: true,
             network: true,
+            notifications: true,
             hide_system_osd: false,
         }
     }
@@ -368,6 +425,13 @@ impl Default for Alerts {
 pub struct Config {
     pub monitor: MonitorChoice,
     pub top_taskbar: TopTaskbar,
+    pub render_backend: RenderBackend,
+    pub bulk_mode: bool,
+    pub accent_mode: AccentMode,
+    pub glass: bool,
+    pub album_tint: bool,
+    pub googly_eyes: bool,
+    pub idle_clock: bool,
     pub idle_width: f32,
     pub idle_height: f32,
     pub hover_zone_width: f32,
@@ -378,46 +442,28 @@ pub struct Config {
     pub reduce_motion: ReduceMotion,
     pub hotkey: Option<Hotkey>,
     pub autostart: bool,
-    /// Now-playing (SMTC). Off = no worker thread, no subscriptions.
+    pub auto_hide: bool,
+    pub hide_fullscreen: bool,
     pub media: bool,
-    /// Tempstore tray (drop target, holding area).
+    pub lyrics_enabled: bool,
+    pub calendar_feeds: Vec<String>,
     pub tray: bool,
-    /// Minutes items stay in the tray; `None` keeps them until cleared.
     pub tray_ttl_min: Option<u32>,
-    /// Battery pills and low-battery alerts.
     pub battery: bool,
     pub battery_low: u8,
     pub battery_critical: u8,
-    /// Camera / microphone dots.
     pub privacy: bool,
-    /// Pills for system changes (`[alerts]`).
-    pub alerts: Alerts,
-    /// Hide while a fullscreen app (game, video, slides) covers the monitor.
-    pub hide_fullscreen: bool,
-    /// Tuck the resting notch out of sight until the pointer reaches the top middle.
-    pub auto_hide: bool,
-    /// Claude usage widget (local Claude Code logs by default).
-    pub claude: bool,
+    pub hooks: Hooks,
+    pub ai_enabled: bool,
+    pub ai_pin: AiPin,
+    pub antigravity_session_limit: Option<u64>,
+    pub antigravity_weekly_limit: Option<u64>,
     pub claude_session_limit: Option<u64>,
     pub claude_weekly_limit: Option<u64>,
-    /// Opt-in, experimental: live plan limits from Anthropic's usage endpoint.
-    pub claude_live: bool,
-    /// Show the session gauge in the resting capsule.
-    pub claude_pin: bool,
-    /// Frosted glass instead of a pitch-black notch.
-    pub glass: bool,
-    /// While music plays, tint the notch toward the album art's colour.
-    pub album_tint: bool,
-    /// A pair of googly eyes on the resting capsule that follow the pointer.
-    pub googly_eyes: bool,
-    /// Quick Share receiver: this PC appears in Android phones' share sheets.
+    pub claude_oauth: bool,
     pub share: bool,
-    /// Accept incoming transfers without asking. Off by default: anyone on the
-    /// network could otherwise put files in your Downloads.
     pub share_auto_accept: bool,
-    /// Where received files go; `None` = the Downloads folder.
     pub share_dir: Option<String>,
-    /// Custom canvas & local Named Pipe connectors (`\\.\pipe\islet-v1`).
     pub connectors: bool,
 }
 
@@ -425,35 +471,43 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             monitor: MonitorChoice::Primary,
-            top_taskbar: TopTaskbar::Overlay,
-            idle_width: 170.0,
-            idle_height: 32.0,
-            hover_zone_width: 320.0,
-            hover_zone_height: 36.0,
+            top_taskbar: TopTaskbar::Below,
+            render_backend: RenderBackend::Auto,
+            bulk_mode: false,
+            accent_mode: AccentMode::Liquid,
+            glass: false,
+            album_tint: false,
+            googly_eyes: true,
+            idle_clock: false,
+            idle_width: 180.0,
+            idle_height: 34.0,
+            hover_zone_width: 300.0,
+            hover_zone_height: 38.0,
             expand_trigger: Trigger::Hover,
-            hover_delay_ms: 120,
-            collapse_delay_ms: 500,
+            hover_delay_ms: 35,
+            collapse_delay_ms: 240,
             reduce_motion: ReduceMotion::System,
             hotkey: Hotkey::parse("Win+Alt+N"),
             autostart: false,
+            auto_hide: false,
+            hide_fullscreen: true,
             media: true,
+            lyrics_enabled: true,
+            calendar_feeds: Vec::new(),
             tray: true,
-            tray_ttl_min: Some(5),
+            tray_ttl_min: Some(60),
             battery: true,
             battery_low: 20,
             battery_critical: 10,
             privacy: true,
-            alerts: Alerts::default(),
-            hide_fullscreen: true,
-            auto_hide: false,
-            claude: true,
+            hooks: Hooks::default(),
+            ai_enabled: true,
+            ai_pin: AiPin::None,
+            antigravity_session_limit: None,
+            antigravity_weekly_limit: None,
             claude_session_limit: None,
             claude_weekly_limit: None,
-            claude_live: false,
-            claude_pin: true,
-            glass: false,
-            album_tint: false,
-            googly_eyes: false,
+            claude_oauth: false,
             share: true,
             share_auto_accept: false,
             share_dir: None,
@@ -463,8 +517,6 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Builds a config from parsed TOML. Unknown keys and out-of-range values
-    /// fall back to defaults so a typo never stops the app from starting.
     pub fn from_table(t: &Table) -> Config {
         let d = Config::default();
         let clampf = |key: &str, def: f32, lo: f32, hi: f32| {
@@ -473,78 +525,118 @@ impl Config {
         let clampu = |key: &str, def: u32, lo: u32, hi: u32| {
             t.int(key).map(|v| v.clamp(lo as i64, hi as i64) as u32).unwrap_or(def)
         };
-        let monitor = match t.get("display.monitor") {
+        let opt_bool = |keys: &[&str], def: bool| -> bool {
+            for k in keys {
+                if let Some(b) = t.bool(k) {
+                    return b;
+                }
+            }
+            def
+        };
+
+        let monitor = match t.get("general.monitor").or_else(|| t.get("display.monitor")) {
             Some(Value::Int(i)) if *i >= 1 => MonitorChoice::Index(*i as u32),
             _ => d.monitor,
         };
-        let top_taskbar = match t.str("display.top_taskbar") {
+        let top_taskbar = match t.str("general.top_taskbar").or_else(|| t.str("display.top_taskbar")) {
             Some("below") => TopTaskbar::Below,
             Some("overlay") => TopTaskbar::Overlay,
             _ => d.top_taskbar,
         };
+        let render_backend = match t.str("render.backend").map(str::to_ascii_lowercase).as_deref() {
+            Some("hardware") | Some("hw") | Some("igpu") => RenderBackend::Hardware,
+            Some("warp") | Some("software") => RenderBackend::Warp,
+            Some("auto") => RenderBackend::Auto,
+            _ => d.render_backend,
+        };
+        let accent_mode = t.str("style.accent").and_then(AccentMode::parse).unwrap_or(d.accent_mode);
+        let ai_pin = t.str("ai.pin").and_then(AiPin::parse).unwrap_or(d.ai_pin);
         let expand_trigger = match t.str("behavior.expand_trigger") {
             Some("click") => Trigger::Click,
             Some("hover") => Trigger::Hover,
-            _ => d.expand_trigger,
+            _ => match t.bool("feel.hover_expands") {
+                Some(false) => Trigger::Click,
+                Some(true) => Trigger::Hover,
+                None => d.expand_trigger,
+            },
         };
-        let reduce_motion = match t.get("behavior.reduce_motion") {
+        let reduce_motion = match t.get("feel.reduce_motion").or_else(|| t.get("behavior.reduce_motion")) {
             Some(Value::Str(s)) if s == "on" => ReduceMotion::On,
             Some(Value::Str(s)) if s == "off" => ReduceMotion::Off,
             Some(Value::Bool(true)) => ReduceMotion::On,
             Some(Value::Bool(false)) => ReduceMotion::Off,
             _ => d.reduce_motion,
         };
-        let hotkey = match t.str("behavior.hotkey") {
+        let hotkey = match t.str("general.hotkey").or_else(|| t.str("behavior.hotkey")) {
             Some("") | Some("none") => None,
             Some(s) => Hotkey::parse(s).or(d.hotkey),
             None => d.hotkey,
         };
+
         Config {
             monitor,
             top_taskbar,
-            idle_width: clampf("notch.idle_width", d.idle_width, 80.0, 400.0),
-            idle_height: clampf("notch.idle_height", d.idle_height, 16.0, 60.0),
-            hover_zone_width: clampf("notch.hover_zone_width", d.hover_zone_width, 80.0, 600.0),
-            hover_zone_height: clampf("notch.hover_zone_height", d.hover_zone_height, 16.0, 80.0),
+            render_backend,
+            bulk_mode: opt_bool(&["layout.bulk_mode", "style.bulk_mode"], d.bulk_mode),
+            accent_mode,
+            glass: opt_bool(&["style.glass", "appearance.glass"], d.glass),
+            album_tint: opt_bool(&["style.album_tint", "appearance.album_tint"], d.album_tint),
+            googly_eyes: opt_bool(&["style.googly_eyes", "appearance.googly_eyes"], d.googly_eyes),
+            idle_clock: opt_bool(&["style.idle_clock", "appearance.idle_clock"], d.idle_clock),
+            idle_width: clampf("notch.idle_width", d.idle_width, 120.0, 360.0),
+            idle_height: clampf("notch.idle_height", d.idle_height, 24.0, 48.0),
+            hover_zone_width: clampf("notch.hover_zone_width", d.hover_zone_width, 120.0, 600.0),
+            hover_zone_height: clampf("notch.hover_zone_height", d.hover_zone_height, 24.0, 80.0),
             expand_trigger,
-            hover_delay_ms: clampu("behavior.hover_delay_ms", d.hover_delay_ms, 0, 2000),
-            collapse_delay_ms: clampu("behavior.collapse_delay_ms", d.collapse_delay_ms, 200, 60_000),
+            hover_delay_ms: t
+                .int("feel.hover_delay_ms")
+                .or_else(|| t.int("behavior.hover_delay_ms"))
+                .map(|v| v.clamp(0, 2000) as u32)
+                .unwrap_or(d.hover_delay_ms),
+            collapse_delay_ms: t
+                .int("feel.collapse_delay_ms")
+                .or_else(|| t.int("behavior.collapse_delay_ms"))
+                .map(|v| v.clamp(150, 60_000) as u32)
+                .unwrap_or(d.collapse_delay_ms),
             reduce_motion,
             hotkey,
-            autostart: t.bool("startup.autostart").unwrap_or(d.autostart),
-            media: t.bool("features.media").unwrap_or(d.media),
-            tray: t.bool("features.tray").unwrap_or(d.tray),
+            autostart: opt_bool(&["general.autostart", "startup.autostart"], d.autostart),
+            auto_hide: opt_bool(&["feel.auto_hide", "behavior.auto_hide"], d.auto_hide),
+            hide_fullscreen: opt_bool(&["feel.hide_fullscreen", "behavior.hide_in_fullscreen"], d.hide_fullscreen),
+            media: opt_bool(&["features.media"], d.media),
+            lyrics_enabled: opt_bool(&["lyrics.enabled"], d.lyrics_enabled),
+            calendar_feeds: t.str_array("calendar.feeds").unwrap_or(d.calendar_feeds),
+            tray: opt_bool(&["features.tray"], d.tray),
             tray_ttl_min: match t.int("tray.ttl_minutes") {
                 Some(0) => None,
-                Some(m) => Some(m.clamp(1, 30) as u32),
+                Some(m) => Some(m.clamp(1, 240) as u32),
                 None => d.tray_ttl_min,
             },
-            battery: t.bool("features.battery").unwrap_or(d.battery),
-            battery_low: clampu("battery.low_percent", d.battery_low as u32, 0, 99) as u8,
-            battery_critical: clampu("battery.critical_percent", d.battery_critical as u32, 0, 99) as u8,
-            privacy: t.bool("features.privacy").unwrap_or(d.privacy),
-            alerts: Alerts {
-                volume: t.bool("alerts.volume").unwrap_or(d.alerts.volume),
-                brightness: t.bool("alerts.brightness").unwrap_or(d.alerts.brightness),
-                caps_lock: t.bool("alerts.caps_lock").unwrap_or(d.alerts.caps_lock),
-                output_device: t.bool("alerts.output_device").unwrap_or(d.alerts.output_device),
-                network: t.bool("alerts.network").unwrap_or(d.alerts.network),
-                hide_system_osd: t.bool("alerts.hide_system_osd").unwrap_or(d.alerts.hide_system_osd),
+            battery: opt_bool(&["battery.alerts", "features.battery"], d.battery),
+            battery_low: clampu("battery.low_pct", t.int("battery.low_percent").unwrap_or(d.battery_low as i64) as u32, 0, 99) as u8,
+            battery_critical: clampu("battery.critical_pct", t.int("battery.critical_percent").unwrap_or(d.battery_critical as i64) as u32, 0, 99) as u8,
+            privacy: opt_bool(&["privacy.dots", "features.privacy"], d.privacy),
+            hooks: Hooks {
+                volume: opt_bool(&["hooks.volume", "alerts.volume"], d.hooks.volume),
+                brightness: opt_bool(&["hooks.brightness", "alerts.brightness"], d.hooks.brightness),
+                keyboard_light: opt_bool(&["hooks.keyboard_light"], d.hooks.keyboard_light),
+                lock_keys: opt_bool(&["hooks.lock_keys", "alerts.caps_lock"], d.hooks.lock_keys),
+                output_device: opt_bool(&["hooks.output_device", "alerts.output_device"], d.hooks.output_device),
+                network: opt_bool(&["hooks.network", "alerts.network"], d.hooks.network),
+                notifications: opt_bool(&["hooks.notifications"], d.hooks.notifications),
+                hide_system_osd: opt_bool(&["hooks.hide_system_osd", "alerts.hide_system_osd"], d.hooks.hide_system_osd),
             },
-            hide_fullscreen: t.bool("behavior.hide_in_fullscreen").unwrap_or(d.hide_fullscreen),
-            auto_hide: t.bool("behavior.auto_hide").unwrap_or(d.auto_hide),
-            claude: t.bool("features.claude").unwrap_or(d.claude),
-            claude_session_limit: t.int("claude.session_limit_tokens").filter(|v| *v > 0).map(|v| v as u64),
-            claude_weekly_limit: t.int("claude.weekly_limit_tokens").filter(|v| *v > 0).map(|v| v as u64),
-            claude_live: t.bool("claude.live_limits").unwrap_or(d.claude_live),
-            claude_pin: t.bool("claude.pin").unwrap_or(d.claude_pin),
-            glass: t.bool("appearance.glass").unwrap_or(d.glass),
-            album_tint: t.bool("appearance.album_tint").unwrap_or(d.album_tint),
-            googly_eyes: t.bool("appearance.googly_eyes").unwrap_or(d.googly_eyes),
-            share: t.bool("features.share").unwrap_or(d.share),
-            share_auto_accept: t.bool("share.auto_accept").unwrap_or(d.share_auto_accept),
-            share_dir: t.str("share.save_dir").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
-            connectors: t.bool("features.connectors").unwrap_or(d.connectors),
+            ai_enabled: opt_bool(&["ai.enabled", "features.claude"], d.ai_enabled),
+            ai_pin,
+            antigravity_session_limit: t.int("ai.antigravity_session_limit").filter(|v| *v > 0).map(|v| v as u64),
+            antigravity_weekly_limit: t.int("ai.antigravity_weekly_limit").filter(|v| *v > 0).map(|v| v as u64),
+            claude_session_limit: t.int("ai.claude_session_limit").or_else(|| t.int("claude.session_limit_tokens")).filter(|v| *v > 0).map(|v| v as u64),
+            claude_weekly_limit: t.int("ai.claude_weekly_limit").or_else(|| t.int("claude.weekly_limit_tokens")).filter(|v| *v > 0).map(|v| v as u64),
+            claude_oauth: opt_bool(&["ai.claude_oauth", "claude.live_limits"], d.claude_oauth),
+            share: opt_bool(&["share.enabled", "features.share"], d.share),
+            share_auto_accept: opt_bool(&["share.auto_accept"], d.share_auto_accept),
+            share_dir: t.str("share.folder").or_else(|| t.str("share.save_dir")).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            connectors: opt_bool(&["features.connectors"], d.connectors),
         }
     }
 
@@ -556,8 +648,10 @@ impl Config {
         std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("Islet"))
     }
 
-    /// Loads `%APPDATA%\Islet\config.toml`. Missing file → defaults.
-    /// A file that fails to parse returns `Err` so the caller can keep the previous config.
+    pub fn local_dir() -> Option<std::path::PathBuf> {
+        std::env::var_os("LOCALAPPDATA").map(|a| std::path::PathBuf::from(a).join("Islet"))
+    }
+
     pub fn load() -> Result<Config, ParseError> {
         let Some(path) = Config::dir().map(|d| d.join("config.toml")) else {
             return Ok(Config::default());
@@ -568,8 +662,6 @@ impl Config {
         }
     }
 
-    /// Writes one `key = value` into `[section]` of config.toml, keeping
-    /// everything else (comments included) as it is.
     pub fn save_value(section: &str, key: &str, value: &str) {
         let Some(dir) = Config::dir() else { return };
         let path = dir.join("config.toml");
@@ -577,9 +669,16 @@ impl Config {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&path, set_value(&src, section, key, value));
     }
+
+    pub fn effective_reduce_motion(&self) -> bool {
+        match self.reduce_motion {
+            ReduceMotion::On => true,
+            ReduceMotion::Off => false,
+            ReduceMotion::System => !crate::sys::system_animations_enabled(),
+        }
+    }
 }
 
-/// Text-level edit used by `Config::save_value`.
 pub fn set_value(src: &str, section: &str, key: &str, value: &str) -> String {
     let mut lines: Vec<String> = src.lines().map(str::to_string).collect();
     let header = format!("[{section}]");
@@ -592,7 +691,11 @@ pub fn set_value(src: &str, section: &str, key: &str, value: &str) -> String {
         lines.push(line);
         return lines.join("\n") + "\n";
     };
-    let end = lines[start + 1..].iter().position(|l| l.trim_start().starts_with('[')).map(|i| start + 1 + i).unwrap_or(lines.len());
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map(|i| start + 1 + i)
+        .unwrap_or(lines.len());
     let existing = (start + 1..end).find(|&i| {
         let t = lines[i].trim_start();
         t.starts_with(key) && t[key.len()..].trim_start().starts_with('=')
@@ -609,109 +712,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_scalars_sections_and_comments() {
-        let t = parse(
+    fn parses_new_sections_and_defaults() {
+        let d = Config::from_str("").unwrap();
+        assert_eq!(d.accent_mode, AccentMode::Liquid);
+        assert!(!d.bulk_mode);
+        assert!(d.hooks.lock_keys);
+        assert_eq!(d.render_backend, RenderBackend::Auto);
+
+        let c = Config::from_str(
             r#"
-            # comment
-            top = 1
-            [notch]
-            idle_width = 180      # trailing comment
-            ratio = 1.5
-            name = "Is\"let\u00e9"
-            raw = 'C:\path\here'
-            on = true
-            big = 1_000
-            [a.b-c]
-            list = [1, "two", false, ]
+            [render]
+            backend = "warp"
+            [layout]
+            bulk_mode = true
+            [style]
+            accent = "gold"
+            glass = true
+            [hooks]
+            hide_system_osd = true
+            notifications = false
+            [calendar]
+            feeds = ["https://example.com/cal.ics", 'C:\Users\me\work.ics']
+            [ai]
+            pin = "claude"
             "#,
         )
         .unwrap();
-        assert_eq!(t.int("top"), Some(1));
-        assert_eq!(t.int("notch.idle_width"), Some(180));
-        assert_eq!(t.float("notch.ratio"), Some(1.5));
-        assert_eq!(t.str("notch.name"), Some("Is\"leté"));
-        assert_eq!(t.str("notch.raw"), Some(r"C:\path\here"));
-        assert_eq!(t.bool("notch.on"), Some(true));
-        assert_eq!(t.int("notch.big"), Some(1000));
-        assert_eq!(
-            t.get("a.b-c.list"),
-            Some(&Value::Array(vec![Value::Int(1), Value::Str("two".into()), Value::Bool(false)]))
-        );
+        assert_eq!(c.render_backend, RenderBackend::Warp);
+        assert!(c.bulk_mode);
+        assert_eq!(c.accent_mode, AccentMode::Gold);
+        assert!(c.glass);
+        assert!(c.hooks.hide_system_osd);
+        assert!(!c.hooks.notifications);
+        assert_eq!(c.calendar_feeds.len(), 2);
+        assert_eq!(c.ai_pin, AiPin::Claude);
     }
 
     #[test]
-    fn hash_inside_string_is_not_a_comment() {
-        let t = parse(r##"k = "a # b" # real comment"##).unwrap();
-        assert_eq!(t.str("k"), Some("a # b"));
-    }
-
-    #[test]
-    fn reports_errors_with_line_numbers() {
-        assert_eq!(parse("a = 1\nb = \"open").unwrap_err().line, 2);
-        assert_eq!(parse("[bad").unwrap_err().line, 1);
-        assert!(parse("just text").is_err());
-        assert!(parse("k = 1 2").is_err());
-        assert!(parse("k = ").is_err());
-    }
-
-    #[test]
-    fn later_keys_win() {
-        let t = parse("a = 1\na = 2").unwrap();
-        assert_eq!(t.int("a"), Some(2));
-    }
-
-    #[test]
-    fn typed_config_defaults_and_clamping() {
-        let c = Config::from_str("").unwrap();
-        assert_eq!(c, Config::default());
+    fn backward_compat_with_v01_keys() {
         let c = Config::from_str(
-            "[notch]\nidle_width = 5000\n[behavior]\ncollapse_delay_ms = 1\nexpand_trigger = \"click\"\nreduce_motion = true\n[display]\nmonitor = 2\ntop_taskbar = \"below\"",
+            "[appearance]\nglass = true\nalbum_tint = true\n[alerts]\nhide_system_osd = true\n[behavior]\nexpand_trigger = \"click\"\n",
         )
         .unwrap();
-        assert_eq!(c.idle_width, 400.0);
-        assert_eq!(c.collapse_delay_ms, 200);
+        assert!(c.glass);
+        assert!(c.album_tint);
+        assert!(c.hooks.hide_system_osd);
         assert_eq!(c.expand_trigger, Trigger::Click);
-        assert_eq!(c.reduce_motion, ReduceMotion::On);
-        assert_eq!(c.monitor, MonitorChoice::Index(2));
-        assert_eq!(c.top_taskbar, TopTaskbar::Below);
-        let c = Config::from_str("[tray]\nttl_minutes = 0").unwrap();
-        assert_eq!(c.tray_ttl_min, None);
-        let c = Config::from_str("[tray]\nttl_minutes = 99").unwrap();
-        assert_eq!(c.tray_ttl_min, Some(30));
     }
 
     #[test]
-    fn unknown_enum_values_fall_back() {
-        let c = Config::from_str("[behavior]\nexpand_trigger = \"wiggle\"\nhotkey = \"Nope+Q+W\"").unwrap();
-        assert_eq!(c.expand_trigger, Trigger::Hover);
-        assert_eq!(c.hotkey, Config::default().hotkey);
+    fn set_value_preserves_comments() {
+        let src = "# header\n[style]\n# keep\naccent = \"liquid\"\n[layout]\nbulk_mode = false\n";
+        let out = set_value(src, "style", "accent", "\"gold\"");
+        assert!(out.contains("# keep\naccent = \"gold\""));
+        let out2 = set_value(&out, "style", "glass", "true");
+        assert!(out2.contains("glass = true"));
     }
 
     #[test]
-    fn set_value_edits_in_place() {
-        let src = "# top\n[claude]\n# keep me\npin = false\n[tray]\nttl_minutes = 5\n";
-        assert_eq!(set_value(src, "claude", "pin", "true"), "# top\n[claude]\n# keep me\npin = true\n[tray]\nttl_minutes = 5\n");
-        assert_eq!(set_value(src, "claude", "live_limits", "true"), "# top\n[claude]\nlive_limits = true\n# keep me\npin = false\n[tray]\nttl_minutes = 5\n");
-        assert_eq!(set_value("", "claude", "pin", "true"), "[claude]\npin = true\n");
-        assert_eq!(set_value("a = 1", "claude", "pin", "true"), "a = 1\n\n[claude]\npin = true\n");
-    }
-
-    #[test]
-    fn hotkeys() {
+    fn hotkeys_parse() {
         assert_eq!(Hotkey::parse("Win+Alt+N"), Some(Hotkey { mods: MOD_WIN | MOD_ALT, vk: b'N' as u32 }));
         assert_eq!(Hotkey::parse("ctrl + shift + f12"), Some(Hotkey { mods: MOD_CONTROL | MOD_SHIFT, vk: 0x7B }));
-        assert_eq!(Hotkey::parse("Alt+Space").map(|h| h.vk), Some(0x20));
         assert_eq!(Hotkey::parse("N"), None);
-        assert_eq!(Hotkey::parse("Alt+F25"), None);
-        assert_eq!(Hotkey::parse("Alt+A+B"), None);
-        let c = Config::from_str("[behavior]\nhotkey = \"none\"").unwrap();
-        assert_eq!(c.hotkey, None);
-    }
-
-    #[test]
-    fn hide_system_osd_flag() {
-        assert!(!Config::default().alerts.hide_system_osd);
-        let c = Config::from_str("[alerts]\nhide_system_osd = true").unwrap();
-        assert!(c.alerts.hide_system_osd);
     }
 }

@@ -7,7 +7,7 @@
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::Threading::CreateEventW;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 const ROOT: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\";
 
@@ -35,20 +35,22 @@ pub struct Watcher {
 impl Watcher {
     pub fn new() -> Option<Watcher> {
         let mut keys = Vec::new();
-        for (name, cam) in [("microphone", false), ("webcam", true)] {
-            let path = crate::sys::wide(&format!("{ROOT}{name}"));
-            let mut key = HKEY::default();
-            unsafe {
-                if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), None, KEY_READ | KEY_NOTIFY, &mut key).is_err() {
-                    continue;
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            for (name, cam) in [("microphone", false), ("webcam", true)] {
+                let path = crate::sys::wide(&format!("{ROOT}{name}"));
+                let mut key = HKEY::default();
+                unsafe {
+                    if RegOpenKeyExW(hive, PCWSTR(path.as_ptr()), None, KEY_READ | KEY_NOTIFY, &mut key).is_err() {
+                        continue;
+                    }
+                    let Ok(event) = CreateEventW(None, false, false, PCWSTR::null()) else {
+                        let _ = RegCloseKey(key);
+                        continue;
+                    };
+                    let w = Watched { key, event };
+                    arm(&w);
+                    keys.push((w, cam));
                 }
-                let Ok(event) = CreateEventW(None, false, false, PCWSTR::null()) else {
-                    let _ = RegCloseKey(key);
-                    continue;
-                };
-                let w = Watched { key, event };
-                arm(&w);
-                keys.push((w, cam));
             }
         }
         (!keys.is_empty()).then_some(Watcher { keys })
@@ -56,6 +58,19 @@ impl Watcher {
 
     pub fn handles(&self) -> Vec<HANDLE> {
         self.keys.iter().map(|(w, _)| w.event).collect()
+    }
+
+    /// Non-blocking poll of signaled registry events so high-frequency animation
+    /// timers can never starve camera/microphone updates.
+    pub fn poll_if_signaled(&self) -> Option<Usage> {
+        let mut fired = false;
+        for (w, _) in &self.keys {
+            if unsafe { WaitForSingleObject(w.event, 0) } == WAIT_OBJECT_0 {
+                arm(w);
+                fired = true;
+            }
+        }
+        fired.then(|| self.scan())
     }
 
     /// Call after one of `handles()` fired: re-arms all watches and rescans.

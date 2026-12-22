@@ -1,327 +1,286 @@
-//! The resting capsule's content: a glyph on each side of the camera area.
-//!
-//! One activity fills both sides (music: art + bars). With two concurrent
-//! activities the capsule splits: the primary's left glyph and the
-//! secondary's badge on the right. Privacy dots sit beside the right glyph.
+//! Resting capsule view (180..304 x 34):
+//! - Idle with compact rightmost Googly eyes (`12x12px`, cursor-tracking + blink)
+//! - Music + optional Pinned AI usage ring/`% left` + External Connector / Privacy / Visualizer
+//! - Dedicated lightweight right-edge audio-reactive visualizer layer (`26x22px`)
+//! - Calendar meeting countdown, AI quota pin, Drop Tray badge.
 
-use crate::features::media::Art;
-use crate::render::color;
-use crate::render::icons::{self, Icon};
-use crate::render::text::Style;
-use crate::ui::views::player::draw_art;
-use crate::ui::{DrawCx, LayerDef, View};
-use std::sync::Arc;
-use windows::core::Result;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-use windows::Win32::Graphics::Direct2D::*;
-use windows_numerics::Vector2;
+use crate::render::icons::Icon;
+use crate::render::text::{Style, Text};
+use crate::render::{color, Renderer};
+use crate::ui::{
+    draw_icon, draw_ring, draw_text_center, draw_text_right_vcenter, draw_text_vcenter,
+    fill_circle, fill_rrect_accent, Theme,
+};
+use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 
-#[derive(Clone)]
-pub enum Glyph {
-    None,
-    Art(Option<Arc<Art>>),
-    /// Audio bars, animated by composition.
-    Bars,
-    Icon(Icon, D2D1_COLOR_F),
-    Text(String, D2D1_COLOR_F),
-    IconText(Icon, String, D2D1_COLOR_F),
-    Battery { pct: u8, charging: bool, color: D2D1_COLOR_F },
-    /// Small ring gauge (0..1).
-    Ring(f32, D2D1_COLOR_F),
-    /// Ring gauge followed by its percentage.
-    RingText(f32, D2D1_COLOR_F),
-    /// Album art with the audio bars beside it (music sharing the capsule).
-    ArtBars(Option<Arc<Art>>),
-    /// Googly eyes that follow the pointer (`[appearance] googly_eyes`).
-    Eyes,
+#[derive(Clone, Debug)]
+pub enum CapsuleState {
+    Idle { cam: bool, mic: bool },
+    Music {
+        title: String,
+        playing: bool,
+        secondary_timer: Option<String>,
+        /// Pinned AI quota `(pct_left_label, left_frac)` displayed alongside Music!
+        ai_pin: Option<(String, f32)>,
+        cam: bool,
+        mic: bool,
+    },
+    Connector {
+        title: String,
+        value: String,
+        progress: Option<f32>,
+        ai_pin: Option<(String, f32)>,
+        cam: bool,
+        mic: bool,
+    },
+    Calendar { title: String, mins_until: i32, cam: bool, mic: bool },
+    AiPin { name: String, label: String, frac: f32, cam: bool, mic: bool },
+    Tray { count: usize, cam: bool, mic: bool },
 }
 
-impl PartialEq for Glyph {
-    fn eq(&self, o: &Self) -> bool {
-        use Glyph::*;
-        let c = |a: &D2D1_COLOR_F, b: &D2D1_COLOR_F| a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-        match (self, o) {
-            (None, None) | (Bars, Bars) | (Eyes, Eyes) => true,
-            (Art(a), Art(b)) => match (a, b) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (Option::None, Option::None) => true,
-                _ => false,
-            },
-            (Icon(a, x), Icon(b, y)) => a == b && c(x, y),
-            (Text(a, x), Text(b, y)) => a == b && c(x, y),
-            (IconText(i, a, x), IconText(j, b, y)) => i == j && a == b && c(x, y),
-            (Battery { pct: a, charging: x, color: p }, Battery { pct: b, charging: y, color: q }) => a == b && x == y && c(p, q),
-            (Ring(a, x), Ring(b, y)) | (RingText(a, x), RingText(b, y)) => (a * 100.0).round() == (b * 100.0).round() && c(x, y),
-            (ArtBars(a), ArtBars(b)) => match (a, b) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (Option::None, Option::None) => true,
-                _ => false,
-            },
-            _ => false,
-        }
+impl CapsuleState {
+    pub fn shows_visualizer(&self) -> bool {
+        matches!(self, CapsuleState::Music { secondary_timer: None, .. })
     }
-}
 
-const DIGIT_W: f32 = 7.4;
-const ART_BARS_GAP: f32 = 11.0;
-/// The capsule's waveform: four slim bars.
-const WAVE_W: f32 = 17.0;
-const WAVE_BARS: usize = 4;
-
-fn pct_text(f: f32) -> String {
-    format!("{}%", (f * 100.0).round() as u32)
-}
-
-impl Glyph {
-    /// Approximate width in logical px (mono digits are fixed-width).
-    fn width(&self) -> f32 {
+    pub fn kind_id(&self) -> u8 {
         match self {
-            Glyph::None => 0.0,
-            Glyph::Art(_) => 22.0,
-            Glyph::Bars => WAVE_W,
-            Glyph::Icon(..) => 16.0,
-            Glyph::Text(s, _) => s.chars().count() as f32 * DIGIT_W,
-            Glyph::IconText(_, s, _) => 20.0 + s.chars().count() as f32 * DIGIT_W,
-            Glyph::Battery { pct, .. } => 30.0 + pct.to_string().len() as f32 * DIGIT_W + DIGIT_W,
-            Glyph::Ring(..) => 16.0,
-            Glyph::RingText(f, _) => 21.0 + pct_text(*f).chars().count() as f32 * DIGIT_W,
-            Glyph::ArtBars(_) => 22.0 + ART_BARS_GAP + WAVE_W,
-            Glyph::Eyes => EYES_W,
+            CapsuleState::Idle { .. } => 0,
+            CapsuleState::Music { .. } => 1,
+            CapsuleState::Connector { .. } => 2,
+            CapsuleState::Calendar { .. } => 3,
+            CapsuleState::AiPin { .. } => 4,
+            CapsuleState::Tray { .. } => 5,
         }
     }
 }
 
-#[derive(Clone)]
-pub struct Capsule {
-    pub left: Glyph,
-    pub right: Glyph,
-    pub mic: bool,
-    pub cam: bool,
-    pub idle_w: f32,
-    pub idle_h: f32,
-    /// Bar colour (album-art tint while music plays).
-    pub bar_color: D2D1_COLOR_F,
-    /// Where the eyes look: pupil offset, each axis -1..=1.
-    pub gaze: (f32, f32),
-    /// Eyelids, 0 open .. 1 shut.
-    pub blink: f32,
-}
-
-/// Gaze and blink change every few frames; they aren't a new capsule (that
-/// would morph it), only a redraw.
-impl PartialEq for Capsule {
-    fn eq(&self, o: &Self) -> bool {
-        self.left == o.left
-            && self.right == o.right
-            && self.mic == o.mic
-            && self.cam == o.cam
-            && self.idle_w == o.idle_w
-            && self.idle_h == o.idle_h
-            && self.bar_color == o.bar_color
+fn privacy_dots_w(cam: bool, mic: bool) -> f32 {
+    match (cam, mic) {
+        (true, true) => 26.0,
+        (true, false) | (false, true) => 15.0,
+        (false, false) => 0.0,
     }
 }
 
-const EYE_RX: f32 = 5.2;
-const EYE_RY: f32 = 6.2;
-const EYE_GAP: f32 = 2.2;
-const EYES_W: f32 = EYE_RX * 4.0 + EYE_GAP;
-/// How far a pupil travels from the middle of its eye.
-const PUPIL_REACH: (f32, f32) = (2.1, 2.5);
+fn draw_privacy_dots_right(
+    dc: &ID2D1DeviceContext,
+    r: &Renderer,
+    right_edge: &mut f32,
+    cy: f32,
+    cam: bool,
+    mic: bool,
+) {
+    if !cam && !mic {
+        return;
+    }
+    if mic {
+        fill_circle(dc, &r.brush, *right_edge - 4.0, cy, 3.6, color::WARN);
+        *right_edge -= 11.0;
+    }
+    if cam {
+        fill_circle(dc, &r.brush, *right_edge - 4.0, cy, 3.6, color::OK);
+        *right_edge -= 11.0;
+    }
+    *right_edge -= 5.0;
+}
 
-/// Two eyes, `x` the left edge, looking along `gaze`.
-fn draw_eyes(cx: &mut DrawCx, x: f32, cy: f32, gaze: (f32, f32), blink: f32) {
-    let b = &cx.r.brush;
-    let open = (1.0 - blink).clamp(0.08, 1.0);
-    for i in 0..2 {
-        let ex = x + EYE_RX + i as f32 * (EYE_RX * 2.0 + EYE_GAP);
-        unsafe {
-            // A soft blue-white eye, shrinking vertically as it blinks.
-            b.SetColor(&D2D1_COLOR_F { r: 0.91, g: 0.95, b: 1.0, a: 1.0 });
-            cx.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: ex, Y: cy }, radiusX: EYE_RX, radiusY: EYE_RY * open }, b);
-            if open < 0.35 {
-                continue;
-            }
-            let (px, py) = (ex + gaze.0 * PUPIL_REACH.0, cy + gaze.1 * PUPIL_REACH.1 * open);
-            b.SetColor(&D2D1_COLOR_F { r: 0.11, g: 0.23, b: 0.42, a: 1.0 });
-            cx.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: px, Y: py }, radiusX: 2.9, radiusY: 3.2 * open }, b);
-            b.SetColor(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.9 });
-            cx.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: px - 1.0, Y: py - 1.2 * open }, radiusX: 0.9, radiusY: 0.9 * open }, b);
+pub fn capsule_width(state: &CapsuleState) -> f32 {
+    match state {
+        CapsuleState::Idle { .. } => 180.0,
+        CapsuleState::Music { secondary_timer, ai_pin, cam, mic, .. } => {
+            let mut w: f32 = match (secondary_timer.is_some(), ai_pin.is_some()) {
+                (true, true) => 308.0,
+                (false, true) => 292.0,
+                (true, false) => 278.0,
+                (false, false) => 242.0,
+            };
+            w += privacy_dots_w(*cam, *mic);
+            w.min(328.0)
         }
+        CapsuleState::Connector { ai_pin, cam, mic, .. } => {
+            let mut w = if ai_pin.is_some() { 276.0 } else { 236.0 };
+            w += privacy_dots_w(*cam, *mic);
+            w.min(308.0)
+        }
+        CapsuleState::Calendar { cam, mic, .. } => 250.0 + privacy_dots_w(*cam, *mic),
+        CapsuleState::AiPin { cam, mic, .. } => 236.0 + privacy_dots_w(*cam, *mic),
+        CapsuleState::Tray { cam, mic, .. } => 236.0 + privacy_dots_w(*cam, *mic),
     }
 }
 
-const EDGE: f32 = 14.0;
-const DOT: f32 = 6.0;
-const DOT_GAP: f32 = 5.0;
+/// Tiny rect (`26x22` logical px) in canvas-centered coords for the resting capsule visualizer.
+pub fn visualizer_rect(w: f32) -> [f32; 4] {
+    [w * 0.5 - 38.0, 6.0, 26.0, 22.0]
+}
 
-impl Capsule {
-    pub fn empty(idle_w: f32, idle_h: f32) -> Self {
-        Capsule { left: Glyph::None, right: Glyph::None, mic: false, cam: false, idle_w, idle_h, bar_color: color::ACCENT, gaze: (0.0, 0.0), blink: 0.0 }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.left == Glyph::None && self.right == Glyph::None && !self.mic && !self.cam
-    }
-
-    /// The middle of the eyes in capsule coordinates, if it shows them.
-    pub fn eyes_at(&self) -> Option<(f32, f32)> {
-        let (w, h) = self.size();
-        if self.right == Glyph::Eyes {
-            Some((w - EDGE - EYES_W * 0.5, h * 0.5))
-        } else if self.left == Glyph::Eyes {
-            Some((EDGE + EYES_W * 0.5, h * 0.5))
-        } else {
-            None
-        }
-    }
-
-    fn dots(&self) -> usize {
-        self.mic as usize + self.cam as usize
-    }
-
-    fn right_w(&self) -> f32 {
-        let d = self.dots() as f32;
-        let gap = if self.right != Glyph::None && d > 0.0 { DOT_GAP + 2.0 } else { 0.0 };
-        self.right.width() + d * DOT + (d - 1.0).max(0.0) * DOT_GAP + gap
+/// Draws ONLY the 4 audio-reactive bars inside `visualizer_rect(w)`.
+pub fn draw_visualizer(
+    dc: &ID2D1DeviceContext,
+    theme: &Theme,
+    w: f32,
+    bars: [f32; 4],
+) {
+    let right_edge = w * 0.5 - 14.0;
+    let cy = 17.0;
+    for (i, &lvl) in bars.iter().enumerate() {
+        let bh = (3.2 + lvl.clamp(0.0, 1.0) * 12.8).clamp(3.0, 16.0);
+        let bx = right_edge - (4 - i) as f32 * 4.6;
+        let _ = fill_rrect_accent(dc, theme, bx, cy - bh * 0.5, 2.6, bh, 1.3);
     }
 }
 
-fn draw_glyph(cx: &mut DrawCx, g: &Glyph, x: f32, cy: f32) -> Result<()> {
-    let b = &cx.r.brush;
-    match g {
-        // The eyes need the gaze: Capsule::draw draws them.
-        Glyph::None | Glyph::Bars | Glyph::Eyes => {}
-        Glyph::Ring(f, c) => crate::ui::views::claude::ring(cx, x + 8.0, cy, 6.5, 2.4, *f, *c)?,
-        Glyph::RingText(f, c) => {
-            crate::ui::views::claude::ring(cx, x + 8.0, cy, 6.5, 2.4, *f, *c)?;
-            let l = cx.text.layout(&pct_text(*f), Style::Mono, 60.0)?;
-            unsafe {
-                b.SetColor(&color::TEXT);
-                cx.dc.DrawTextLayout(Vector2 { X: x + 21.0, Y: cy - 7.5 }, &l, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
-            }
-        }
-        // The bars are composition visuals placed by bars().
-        Glyph::ArtBars(a) => draw_art(cx, a.as_deref(), x, cy - 11.0, 22.0, 11.0)?,
-        // Round in the capsule.
-        Glyph::Art(a) => draw_art(cx, a.as_deref(), x, cy - 11.0, 22.0, 11.0)?,
-        Glyph::Icon(i, c) => {
-            unsafe { b.SetColor(c) };
-            icons::draw(cx.dc, &cx.r.factory, &cx.r.stroke, b, *i, x, cy - 8.0, 16.0)?;
-        }
-        Glyph::Text(s, c) => {
-            let l = cx.text.layout(s, Style::Mono, 120.0)?;
-            unsafe {
-                b.SetColor(c);
-                cx.dc.DrawTextLayout(Vector2 { X: x, Y: cy - 7.5 }, &l, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
-            }
-        }
-        Glyph::IconText(i, s, c) => {
-            unsafe { b.SetColor(&color::TEXT_2) };
-            icons::draw(cx.dc, &cx.r.factory, &cx.r.stroke, b, *i, x, cy - 8.0, 16.0)?;
-            let l = cx.text.layout(s, Style::Mono, 120.0)?;
-            unsafe {
-                b.SetColor(c);
-                cx.dc.DrawTextLayout(Vector2 { X: x + 20.0, Y: cy - 7.5 }, &l, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
-            }
-        }
-        Glyph::Battery { pct, charging, color: c } => {
-            icons::battery(cx.dc, &cx.r.factory, b, x, cy - 6.0, *pct, *charging, *c)?;
-            let l = cx.text.layout(&format!("{pct}%"), Style::Mono, 120.0)?;
-            unsafe {
-                b.SetColor(c);
-                cx.dc.DrawTextLayout(Vector2 { X: x + 31.0, Y: cy - 7.5 }, &l, b, D2D1_DRAW_TEXT_OPTIONS_NONE);
-            }
-        }
-    }
-    Ok(())
-}
+/// Draws the resting capsule content inside a `w x 34` region centered at canvas origin `(0, 0)`.
+/// Hero album art ALWAYS sits at `[x0 + 13.0 .. x0 + 33.0]` (`20x20, y=7..27, r=10`),
+/// and text strictly begins at `x0 + 41.0` (`8px` clear separation).
+#[allow(clippy::too_many_arguments)]
+pub fn draw(
+    dc: &ID2D1DeviceContext,
+    r: &Renderer,
+    text: &mut Text,
+    theme: &Theme,
+    state: &CapsuleState,
+    w: f32,
+    googly_eyes: bool,
+    idle_clock_text: Option<&str>,
+    eye_offset: (f32, f32),
+    blink: f32,
+    inline_viz: Option<[f32; 4]>,
+) {
+    let x0 = -w * 0.5;
+    let h = 34.0;
+    let cy = h * 0.5;
 
-impl View for Capsule {
-    fn size(&self) -> (f32, f32) {
-        if self.is_empty() {
-            return (self.idle_w, self.idle_h);
-        }
-        // Symmetric around the camera area, sized for the wider side.
-        let side = self.left.width().max(self.right_w());
-        (self.idle_w + 2.0 * (side + 10.0), self.idle_h)
-    }
-
-    fn layers(&self) -> Vec<LayerDef> {
-        let (w, h) = self.size();
-        vec![LayerDef::new(0.0, 0.0, w, h, false)]
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx, _i: usize) -> Result<()> {
-        let (w, h) = self.size();
-        let cy = h * 0.5;
-        draw_glyph(cx, &self.left, EDGE, cy)?;
-        let rw = self.right.width();
-        draw_glyph(cx, &self.right, w - EDGE - rw, cy)?;
-        if self.left == Glyph::Eyes {
-            draw_eyes(cx, EDGE, cy, self.gaze, self.blink);
-        }
-        if self.right == Glyph::Eyes {
-            draw_eyes(cx, w - EDGE - rw, cy, self.gaze, self.blink);
-        }
-        // Privacy dots: microphone orange, camera green.
-        let mut x = w - EDGE - self.right_w();
-        let b = &cx.r.brush;
-        for (on, c) in [(self.mic, color::ACCENT), (self.cam, color::OK)] {
-            if on {
-                unsafe {
-                    b.SetColor(&c);
-                    let e = D2D1_ELLIPSE { point: Vector2 { X: x + DOT * 0.5, Y: cy }, radiusX: DOT * 0.5, radiusY: DOT * 0.5 };
-                    cx.dc.FillEllipse(&e, b);
+    match state {
+        CapsuleState::Idle { cam, mic } => {
+            // Active Camera/Mic privacy dots on the left of the idle notch (clear of clock / Googly eyes!)
+            if *cam || *mic {
+                let mut lx = x0 + 18.0;
+                if *cam {
+                    fill_circle(dc, &r.brush, lx, cy, 3.6, color::OK);
+                    lx += 11.5;
                 }
-                x += DOT + DOT_GAP;
+                if *mic {
+                    fill_circle(dc, &r.brush, lx, cy, 3.6, color::WARN);
+                }
+            }
+            if let Some(clock) = idle_clock_text {
+                if *cam || *mic {
+                    draw_text_right_vcenter(dc, text, &r.brush, clock, Style::Mono, x0 + 46.0, 0.0, w - 60.0, h, color::TEXT_1);
+                } else {
+                    draw_text_center(dc, text, &r.brush, clock, Style::Mono, x0 + 14.0, 0.0, w - 28.0, h, color::TEXT_1);
+                }
+            } else if googly_eyes {
+                let ex = w * 0.5 - 30.0;
+                for dx in [0.0, 18.0] {
+                    let rx = ex + dx;
+                    let ry = cy;
+                    let eye_h = (6.0 * (1.0 - blink.clamp(0.0, 0.92))).max(0.8);
+                    unsafe {
+                        r.brush.SetColor(&color::TEXT_1);
+                        dc.FillEllipse(
+                            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                point: windows_numerics::Vector2 { X: rx, Y: ry },
+                                radiusX: 6.0,
+                                radiusY: eye_h,
+                            },
+                            &r.brush,
+                        );
+                    }
+                    if blink < 0.7 {
+                        fill_circle(
+                            dc,
+                            &r.brush,
+                            rx + eye_offset.0.clamp(-2.8, 2.8),
+                            ry + eye_offset.1.clamp(-2.4, 2.4),
+                            2.75,
+                            color::BODY,
+                        );
+                    }
+                }
             }
         }
-        Ok(())
-    }
+        CapsuleState::Music { title, playing, secondary_timer, ai_pin, cam, mic } => {
+            let mut right_edge = w * 0.5 - 14.0;
+            if let Some(timer) = secondary_timer {
+                let tw = 40.0;
+                draw_text_right_vcenter(dc, text, &r.brush, timer, Style::Mono, right_edge - tw, 0.0, tw, h, theme.accent_color());
+                draw_icon(dc, r, Icon::Timer, right_edge - tw - 8.0, cy, 12.0, theme.accent_color());
+                right_edge -= tw + 20.0;
+            } else {
+                if let Some(bars) = inline_viz {
+                    draw_visualizer(dc, theme, w, bars);
+                }
+                right_edge -= 28.0;
+            }
 
-    fn bar_color(&self) -> D2D1_COLOR_F {
-        self.bar_color
-    }
+            // Active camera/mic dots sit cleanly beside visualizer/timer (never hidden!)
+            draw_privacy_dots_right(dc, r, &mut right_edge, cy, *cam, *mic);
 
-    fn bars(&self) -> Option<(usize, [f32; 4])> {
-        let (w, h) = self.size();
-        let bh = (h - 14.0).clamp(10.0, 18.0);
-        if matches!(self.left, Glyph::ArtBars(_)) {
-            return Some((WAVE_BARS, [EDGE + 22.0 + ART_BARS_GAP, (h - bh) * 0.5, WAVE_W, bh]));
+            // Pinned AI quota badge (mini ring + `% left`) displayed right alongside playing music!
+            if let Some((pct_lbl, frac)) = ai_pin {
+                let lbl_w = 24.0;
+                let ring_r = 5.6;
+                let lx = right_edge - lbl_w;
+                let rcx = lx - ring_r - 3.5;
+                draw_ring(dc, r, theme, rcx, cy, ring_r, 2.0, *frac);
+                draw_text_right_vcenter(dc, text, &r.brush, pct_lbl, Style::Mono, lx, 0.0, lbl_w, h, color::TEXT_1);
+                right_edge = rcx - ring_r - 10.0;
+            }
+
+            let tx = x0 + 41.0;
+            let tw = (right_edge - tx).max(20.0);
+            let tc = if *playing { color::TEXT_1 } else { color::TEXT_2 };
+            draw_text_vcenter(dc, text, &r.brush, title, Style::Caption, tx, 0.0, tw, h, tc);
         }
-        if self.right != Glyph::Bars {
-            return None;
+        CapsuleState::Connector { title, value, progress, ai_pin, cam, mic } => {
+            let mut right_edge = w * 0.5 - 14.0;
+            let vw = 44.0;
+            draw_text_right_vcenter(dc, text, &r.brush, value, Style::Mono, right_edge - vw, 0.0, vw, h, theme.accent_color());
+            right_edge -= vw + 8.0;
+            draw_privacy_dots_right(dc, r, &mut right_edge, cy, *cam, *mic);
+            if let Some((pct_lbl, frac)) = ai_pin {
+                let lbl_w = 24.0;
+                let ring_r = 5.6;
+                let lx = right_edge - lbl_w;
+                let rcx = lx - ring_r - 3.5;
+                draw_ring(dc, r, theme, rcx, cy, ring_r, 2.0, *frac);
+                draw_text_right_vcenter(dc, text, &r.brush, pct_lbl, Style::Mono, lx, 0.0, lbl_w, h, color::TEXT_1);
+                right_edge = rcx - ring_r - 8.0;
+            }
+            if let Some(p) = progress {
+                draw_ring(dc, r, theme, x0 + 22.0, cy, 7.6, 2.3, *p);
+            } else {
+                draw_icon(dc, r, Icon::Timer, x0 + 22.0, cy, 14.0, theme.accent_color());
+            }
+            let lbl = if title.is_empty() { "Timer" } else { title.as_str() };
+            draw_text_vcenter(dc, text, &r.brush, lbl, Style::Caption, x0 + 38.0, 0.0, (right_edge - (x0 + 38.0)).max(24.0), h, color::TEXT_2);
         }
-        Some((WAVE_BARS, [w - EDGE - WAVE_W, (h - bh) * 0.5, WAVE_W, bh]))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gaze_and_blink_are_not_a_new_capsule() {
-        let mut a = Capsule::empty(170.0, 32.0);
-        a.right = Glyph::Eyes;
-        let mut b = a.clone();
-        b.gaze = (0.7, -0.3);
-        b.blink = 0.5;
-        assert!(a == b);
-        b.right = Glyph::None;
-        assert!(a != b);
-    }
-
-    #[test]
-    fn eyes_sit_on_their_side() {
-        let mut c = Capsule::empty(170.0, 32.0);
-        assert_eq!(c.eyes_at(), None);
-        c.right = Glyph::Eyes;
-        let (w, h) = c.size();
-        let (x, y) = c.eyes_at().unwrap();
-        assert!(x > w * 0.5 && y == h * 0.5);
-        c.right = Glyph::None;
-        c.left = Glyph::Eyes;
-        assert!(c.eyes_at().unwrap().0 < w * 0.5);
+        CapsuleState::Calendar { title, mins_until, cam, mic } => {
+            let mut right_edge = w * 0.5 - 14.0;
+            draw_privacy_dots_right(dc, r, &mut right_edge, cy, *cam, *mic);
+            draw_icon(dc, r, Icon::Calendar, x0 + 22.0, cy, 14.0, theme.accent_color());
+            let badge = if *mins_until <= 0 {
+                "Now".to_string()
+            } else {
+                format!("{mins_until}m")
+            };
+            draw_text_right_vcenter(dc, text, &r.brush, &badge, Style::Mono, right_edge - 32.0, 0.0, 32.0, h, theme.accent_color());
+            draw_text_vcenter(dc, text, &r.brush, title, Style::Caption, x0 + 36.0, 0.0, (right_edge - 38.0 - (x0 + 36.0)).max(24.0), h, color::TEXT_1);
+        }
+        CapsuleState::AiPin { name, label, frac, cam, mic } => {
+            let mut right_edge = w * 0.5 - 14.0;
+            draw_privacy_dots_right(dc, r, &mut right_edge, cy, *cam, *mic);
+            draw_ring(dc, r, theme, x0 + 22.0, cy, 8.0, 2.4, *frac);
+            draw_text_right_vcenter(dc, text, &r.brush, label, Style::Mono, right_edge - 38.0, 0.0, 38.0, h, color::TEXT_1);
+            draw_text_vcenter(dc, text, &r.brush, name, Style::Caption, x0 + 38.0, 0.0, (right_edge - 44.0 - (x0 + 38.0)).max(24.0), h, color::TEXT_2);
+        }
+        CapsuleState::Tray { count, cam, mic } => {
+            let mut right_edge = w * 0.5 - 14.0;
+            draw_privacy_dots_right(dc, r, &mut right_edge, cy, *cam, *mic);
+            draw_icon(dc, r, Icon::Tray, x0 + 22.0, cy, 14.0, theme.accent_color());
+            let lbl = format!("{count} in tray");
+            draw_text_vcenter(dc, text, &r.brush, &lbl, Style::Caption, x0 + 38.0, 0.0, (right_edge - 6.0 - (x0 + 38.0)).max(24.0), h, color::TEXT_1);
+        }
     }
 }

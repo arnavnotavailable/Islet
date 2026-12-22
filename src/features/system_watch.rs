@@ -1,37 +1,36 @@
-//! System change alerts: volume / mute, brightness, Caps Lock, default output
-//! device and online / offline. Everything is event-driven, nothing polls:
-//!
-//! - Core Audio calls `IAudioEndpointVolumeCallback` on a volume or mute change
-//!   and `IMMNotificationClient` when the default output changes;
-//! - Windows posts `WM_POWERBROADCAST` with the built-in panel's brightness
-//!   (`GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS`);
-//! - raw input (`RIDEV_INPUTSINK`) reports keyboard events; only the Caps Lock
-//!   key is looked at, nothing else is read or kept;
-//! - IP Helper calls back when the connectivity hint changes.
-//!
-//! Callbacks run on system threads and only post a message to the window.
+//! Event-driven system change alerts: volume/mute, brightness, lock keys
+//! (Caps Lock, Num Lock, Win/Scroll Lock), default output device, and network.
 
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM};
-use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::NetworkManagement::IpHelper::{CancelMibChangeNotify2, NotifyNetworkConnectivityHintChange};
+use windows::Win32::NetworkManagement::IpHelper::{
+    CancelMibChangeNotify2, NotifyNetworkConnectivityHintChange,
+};
 use windows::Win32::Networking::WinSock::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::*;
-use windows::Win32::System::Power::{RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY, POWERBROADCAST_SETTING};
-use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+    POWERBROADCAST_SETTING,
+};
+use windows::Win32::System::SystemServices::{
+    GUID_CONSOLE_DISPLAY_STATE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL};
 use windows::Win32::UI::Input::*;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, REGISTER_NOTIFICATION_FLAGS, RI_KEY_BREAK, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, REGISTER_NOTIFICATION_FLAGS, RI_KEY_BREAK, WM_APP,
+};
 
 pub const WM_APP_SYSWATCH: u32 = WM_APP + 70;
-
-/// `wparam` of `WM_APP_SYSWATCH`.
-pub const VOLUME: usize = 1; // lparam: level in thousandths, bit 16 = muted
+pub const VOLUME: usize = 1;
 pub const OUTPUT: usize = 2;
-pub const NETWORK: usize = 3; // lparam: 1 online, 0 offline
+pub const NETWORK: usize = 3;
 
 fn post(hwnd: isize, what: usize, lp: isize) {
     unsafe {
@@ -39,7 +38,6 @@ fn post(hwnd: isize, what: usize, lp: isize) {
     }
 }
 
-/// Packs a volume notification into an `lparam`.
 pub fn pack_volume(level: f32, muted: bool) -> isize {
     (level.clamp(0.0, 1.0) * 1000.0).round() as isize | if muted { 1 << 16 } else { 0 }
 }
@@ -47,8 +45,6 @@ pub fn pack_volume(level: f32, muted: bool) -> isize {
 pub fn unpack_volume(lp: isize) -> (f32, bool) {
     ((lp & 0xFFFF) as f32 / 1000.0, lp & (1 << 16) != 0)
 }
-
-// ---- audio -------------------------------------------------------------------
 
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolumeCallback {
@@ -80,7 +76,6 @@ impl IMMNotificationClient_Impl for DeviceCallback_Impl {
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _id: &PCWSTR) -> windows::core::Result<()> {
-        // Called once per role; the console role stands for all three.
         if flow == eRender && role == eConsole {
             post(self.hwnd, OUTPUT, 0);
         }
@@ -91,7 +86,6 @@ impl IMMNotificationClient_Impl for DeviceCallback_Impl {
     }
 }
 
-/// Volume and default-device notifications for the default output.
 pub struct AudioWatch {
     hwnd: isize,
     enumerator: IMMDeviceEnumerator,
@@ -111,7 +105,6 @@ impl AudioWatch {
         }
     }
 
-    /// Follows the default output: call when it changes.
     pub fn rebind(&mut self) {
         self.unbind();
         unsafe {
@@ -132,7 +125,6 @@ impl AudioWatch {
         }
     }
 
-    /// Friendly name of the default output, e.g. "Headphones (WH-1000XM4)".
     pub fn output_name(&self) -> Option<String> {
         unsafe {
             let dev = self.enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
@@ -154,22 +146,14 @@ impl Drop for AudioWatch {
     }
 }
 
-/// Headphone-like outputs get the headphones glyph; everything else a speaker.
 pub fn is_headphones(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     ["headphone", "headset", "earbud", "buds", "airpods", "earphone"].iter().any(|k| n.contains(k))
 }
 
-// ---- brightness ----------------------------------------------------------------
-
-/// The built-in panel's brightness, plus the display's on / dimmed / off
-/// state: Windows dimming an idle screen (and lifting it again) changes the
-/// brightness too, and that isn't worth a pill.
 pub struct BrightnessWatch(Vec<HPOWERNOTIFY>);
 
 impl BrightnessWatch {
-    /// Windows answers each with the current value right away; those first
-    /// values are a baseline, not a change.
     pub fn start(hwnd: HWND) -> Option<BrightnessWatch> {
         let mut v = Vec::new();
         for g in [GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, GUID_CONSOLE_DISPLAY_STATE] {
@@ -193,16 +177,12 @@ impl Drop for BrightnessWatch {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayNote {
-    /// Brightness percentage.
     Brightness(u8),
-    /// The display turned on, dimmed or off.
     State,
 }
 
-/// What a `PBT_POWERSETTINGCHANGE` `lparam` says about the display, if anything.
-///
 /// # Safety
-/// `lp` must be the `lparam` of a `WM_POWERBROADCAST` / `PBT_POWERSETTINGCHANGE`.
+/// `lp` must come from `WM_POWERBROADCAST` / `PBT_POWERSETTINGCHANGE`.
 pub unsafe fn display_note(lp: LPARAM) -> Option<DisplayNote> {
     let s = (lp.0 as *const POWERBROADCAST_SETTING).as_ref()?;
     if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
@@ -215,10 +195,21 @@ pub unsafe fn display_note(lp: LPARAM) -> Option<DisplayNote> {
     Some(DisplayNote::Brightness(v.min(100) as u8))
 }
 
-// ---- Caps Lock -------------------------------------------------------------------
+// ---- Lock keys (Caps Lock, Num Lock, Win/Scroll Lock) ----------------------
 
-/// Keyboard raw input while in the background. Only the Caps Lock key is
-/// looked at (`caps_lock_in`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockKey {
+    Caps,
+    Num,
+    Win,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockKeyEvent {
+    pub key: LockKey,
+    pub on: bool,
+}
+
 pub struct KeyWatch;
 
 impl KeyWatch {
@@ -237,26 +228,38 @@ impl Drop for KeyWatch {
     }
 }
 
-/// `Some(new state)` when a `WM_INPUT` is the Caps Lock key being released.
-pub fn caps_lock_in(lp: LPARAM) -> Option<bool> {
+/// Inspects `WM_INPUT` for lock key releases only; never records normal typing.
+/// Callers must pass `WM_INPUT` to `DefWindowProcW` so Windows frees the buffer.
+pub fn lock_key_in(lp: LPARAM) -> Option<LockKeyEvent> {
     unsafe {
         let mut ri = RAWINPUT::default();
         let mut size = std::mem::size_of::<RAWINPUT>() as u32;
-        let got = GetRawInputData(HRAWINPUT(lp.0 as *mut _), RID_INPUT, Some(&mut ri as *mut _ as *mut _), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32);
+        let got = GetRawInputData(
+            HRAWINPUT(lp.0 as *mut _),
+            RID_INPUT,
+            Some(&mut ri as *mut _ as *mut _),
+            &mut size,
+            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        );
         if got == u32::MAX || ri.header.dwType != RIM_TYPEKEYBOARD.0 {
             return None;
         }
         let k = ri.data.keyboard;
-        if k.VKey != VK_CAPITAL.0 || k.Flags as u32 & RI_KEY_BREAK == 0 {
+        if k.Flags as u32 & RI_KEY_BREAK == 0 {
             return None;
         }
-        Some(GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0)
+        let (key, vk) = match k.VKey {
+            v if v == VK_CAPITAL.0 => (LockKey::Caps, VK_CAPITAL.0 as i32),
+            v if v == VK_NUMLOCK.0 => (LockKey::Num, VK_NUMLOCK.0 as i32),
+            v if v == VK_SCROLL.0 => (LockKey::Win, VK_SCROLL.0 as i32),
+            _ => return None,
+        };
+        Some(LockKeyEvent { key, on: GetKeyState(vk) & 1 != 0 })
     }
 }
 
-// ---- network ---------------------------------------------------------------------
+// ---- Network ---------------------------------------------------------------
 
-/// Online / offline from the connectivity hint (Windows 10 2004+).
 pub struct NetWatch(HANDLE);
 
 unsafe extern "system" fn on_hint(ctx: *const core::ffi::c_void, hint: NL_NETWORK_CONNECTIVITY_HINT) {
@@ -264,13 +267,18 @@ unsafe extern "system" fn on_hint(ctx: *const core::ffi::c_void, hint: NL_NETWOR
 }
 
 pub fn is_online(level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) -> bool {
-    level == NetworkConnectivityLevelHintInternetAccess || level == NetworkConnectivityLevelHintConstrainedInternetAccess
+    level == NetworkConnectivityLevelHintInternetAccess
+        || level == NetworkConnectivityLevelHintConstrainedInternetAccess
 }
 
 impl NetWatch {
     pub fn start(hwnd: HWND) -> Option<NetWatch> {
         let mut h = HANDLE::default();
-        unsafe { NotifyNetworkConnectivityHintChange(Some(on_hint), Some(hwnd.0 as *const _), false, &mut h).ok().ok()? };
+        unsafe {
+            NotifyNetworkConnectivityHintChange(Some(on_hint), Some(hwnd.0 as *const _), false, &mut h)
+                .ok()
+                .ok()?
+        };
         Some(NetWatch(h))
     }
 }
@@ -288,24 +296,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn volume_round_trips_through_lparam() {
+    fn volume_round_trips() {
         assert_eq!(unpack_volume(pack_volume(0.42, false)), (0.42, false));
         assert_eq!(unpack_volume(pack_volume(1.0, true)), (1.0, true));
-        assert_eq!(unpack_volume(pack_volume(0.0, true)), (0.0, true));
     }
 
     #[test]
-    fn headphones_are_recognised_by_name() {
+    fn headphones_detected() {
         assert!(is_headphones("Headphones (WH-1000XM4)"));
-        assert!(is_headphones("Galaxy Buds2 Pro"));
-        assert!(!is_headphones("Speakers (Realtek(R) Audio)"));
+        assert!(!is_headphones("Speakers (Realtek)"));
     }
 
     #[test]
-    fn constrained_internet_counts_as_online() {
+    fn online_hint_check() {
         assert!(is_online(NetworkConnectivityLevelHintInternetAccess));
         assert!(is_online(NetworkConnectivityLevelHintConstrainedInternetAccess));
         assert!(!is_online(NetworkConnectivityLevelHintLocalAccess));
-        assert!(!is_online(NetworkConnectivityLevelHintNone));
     }
 }

@@ -1,9 +1,10 @@
-pub mod alert;
-pub mod canvas;
+pub mod ai;
+pub mod calendar;
 pub mod capsule;
-pub mod claude;
+pub mod connector;
 pub mod controls;
-pub mod home;
-pub mod player;
+pub mod music;
+pub mod pill;
 pub mod privacy;
+pub mod settings;
 pub mod tray;

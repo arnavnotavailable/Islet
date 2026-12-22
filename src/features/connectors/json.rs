@@ -71,6 +71,18 @@ impl Json {
             _ => None,
         }
     }
+
+    pub fn as_array(&self) -> Option<&[Json]> {
+        self.as_arr()
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        self.as_f64().map(|n| n as i64)
+    }
+}
+
+pub fn parse(input: &str) -> Result<Json, String> {
+    Json::parse(input)
 }
 
 /// Escapes a Rust string as a JSON string literal (including surrounding quotes).

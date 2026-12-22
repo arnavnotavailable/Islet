@@ -443,29 +443,29 @@ pub fn icon_from_name(s: &str) -> Icon {
         "pause" => Icon::Pause,
         "prev" | "previous" => Icon::Prev,
         "next" => Icon::Next,
-        "headphones" | "audio" => Icon::Headphones,
-        "note" | "music" => Icon::Note,
-        "back" => Icon::Back,
+        "headphones" | "audio" => Icon::Speaker,
+        "note" | "music" => Icon::Music,
+        "back" => Icon::ChevronLeft,
         "pin" => Icon::Pin,
         "close" | "x" => Icon::Close,
-        "inbox" | "tray" => Icon::Inbox,
+        "inbox" | "tray" => Icon::Tray,
         "clipboard" => Icon::Clipboard,
-        "text" => Icon::Text,
+        "text" => Icon::Lyrics,
         "camera" | "cam" => Icon::Camera,
         "mic" | "microphone" => Icon::Mic,
         "moon" | "sleep" => Icon::Moon,
         "speaker" | "volume" => Icon::Speaker,
-        "mute" => Icon::Mute,
-        "sun" | "brightness" => Icon::Sun,
+        "mute" => Icon::Muted,
+        "sun" | "brightness" => Icon::Brightness,
         "wifi" | "wi-fi" => Icon::Wifi,
         "bluetooth" | "bt" => Icon::Bluetooth,
-        "contrast" | "dark" => Icon::Contrast,
+        "contrast" | "dark" => Icon::Moon,
         "snip" | "scissors" => Icon::Snip,
         "lock" => Icon::Lock,
-        "gear" | "settings" => Icon::Gear,
-        "search" => Icon::Search,
+        "gear" | "settings" => Icon::Settings,
+        "search" => Icon::Eye,
         "glass" | "layers" => Icon::Glass,
-        _ => Icon::Note,
+        _ => Icon::Music,
     }
 }
 
@@ -474,11 +474,11 @@ fn style_from_name(s: &str) -> Style {
         "title" => Style::Title,
         "caption" => Style::Caption,
         "mono" => Style::Mono,
-        "monolarge" | "mono_large" | "large" => Style::MonoLarge,
+        "monolarge" | "mono_large" | "large" => Style::MonoHero,
         "monomid" | "mono_mid" => Style::MonoMid,
-        "heading" => Style::Heading,
+        "heading" => Style::TitleBulk,
         "label" => Style::Label,
-        "detail" => Style::Detail,
+        "detail" => Style::Row,
         _ => Style::Body,
     }
 }
@@ -788,7 +788,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                 let vc = parse_color_val(v.get("value_color")).unwrap_or(col);
                 (s.to_string(), vc)
             });
-            let icon = v.get("icon").and_then(Json::as_str).map(icon_from_name).unwrap_or(Icon::Note);
+            let icon = v.get("icon").and_then(Json::as_str).map(icon_from_name).unwrap_or(Icon::Music);
             let dismiss_ms = match v.get("dismiss_ms") {
                 Some(Json::Num(n)) if *n > 0.0 => Some((*n as u32).clamp(500, 60_000)),
                 Some(Json::Null) => None,

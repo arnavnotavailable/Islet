@@ -1,10 +1,7 @@
 //! The notch window: creation, monitor placement, and hit-test region.
 //!
-//! The window is a fixed-size canvas big enough for the largest expanded
-//! state, flush with the top of the chosen monitor. Clicks outside the visible
-//! notch must reach the windows underneath (other processes), which
-//! `HTTRANSPARENT` cannot do, so the hit area is a window region that tracks
-//! the notch shape (plus the invisible hover zone while at rest).
+//! Fixed-size canvas sized for Bulk ON (680x292) + EAR=12 + spring overshoot
+//! + optical blur halo without clipping.
 
 use crate::core::config::{Config, MonitorChoice, TopTaskbar};
 use crate::render::shape;
@@ -16,22 +13,18 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const CLASS: PCWSTR = w!("IsletNotch");
+pub const CLASS: PCWSTR = w!("IsletNotchV2");
 
-/// Canvas size in logical pixels: widest body (the 580 px Quick Share card)
-/// + ears + AA margin.
-pub const CANVAS_W: f32 = 620.0;
-/// Tallest page (172) + slide-out tabs (44) + room for the spring's overshoot.
-pub const CANVAS_H: f32 = 250.0;
+/// Logical canvas dimensions matching `port/draft.html` and `port/PLAN.md`.
+pub const CANVAS_W: f32 = 760.0;
+pub const CANVAS_H: f32 = 380.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub x: i32,
     pub y: i32,
-    /// Physical canvas size.
     pub w: u32,
     pub h: u32,
-    /// DPI / 96.
     pub scale: f32,
 }
 
@@ -85,13 +78,12 @@ fn pick_monitor(choice: MonitorChoice) -> Option<(HMONITOR, MONITORINFO)> {
     }
     let primary = || list.0.iter().find(|(_, mi)| mi.dwFlags & MONITORINFOF_PRIMARY != 0).copied();
     match choice {
-        MonitorChoice::Index(i) => list.0.get(i as usize - 1).copied().or_else(primary),
+        MonitorChoice::Index(i) => list.0.get(i.saturating_sub(1) as usize).copied().or_else(primary),
         MonitorChoice::Primary => primary(),
     }
     .or_else(|| list.0.first().copied())
 }
 
-/// Height of a top-docked taskbar on this monitor, if any.
 fn top_taskbar_height(mon: &RECT) -> i32 {
     unsafe {
         let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
@@ -146,19 +138,16 @@ pub fn apply_placement(hwnd: HWND, p: &Placement) {
     }
 }
 
-/// Sets the hit-test region to the notch body of size `body` (logical px),
-/// unioned with an invisible hover zone when `zone` is given.
+/// Cross-process click-through region tracking the notch body + optional hover zone.
 pub fn set_region(hwnd: HWND, p: &Placement, body: (f32, f32), zone: Option<(f32, f32)>) {
     let s = p.scale;
     let cx = p.w as f32 * 0.5;
     let (bw, bh) = body;
     let l = (cx - bw * s * 0.5).floor() as i32;
     let r = (cx + bw * s * 0.5).ceil() as i32;
-    let b = (bh * s).ceil() as i32 + 1;
+    let b = (bh * s).ceil() as i32 + 2;
     let ear = (shape::EAR * s).ceil() as i32;
     unsafe {
-        // A plain rectangle with a small margin: a rounded region would clip
-        // the antialiased edge of the outline and make it look jagged.
         let rgn = CreateRectRgn(l - ear - 2, 0, r + ear + 3, b + 2);
         if let Some((zw, zh)) = zone {
             let zl = (cx - zw * s * 0.5).floor() as i32;
@@ -167,17 +156,23 @@ pub fn set_region(hwnd: HWND, p: &Placement, body: (f32, f32), zone: Option<(f32
             CombineRgn(Some(rgn), Some(rgn), Some(z), RGN_OR);
             let _ = DeleteObject(z.into());
         }
-        // On success the system owns the region.
+        // On success the OS takes ownership of `rgn`.
         if SetWindowRgn(hwnd, Some(rgn), false) == 0 {
             let _ = DeleteObject(rgn.into());
         }
     }
 }
 
-/// Puts the notch back on top of the topmost band (other topmost windows,
-/// like the taskbar, can end up above it when they're activated).
 pub fn raise(hwnd: HWND) {
     unsafe {
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
     }
 }
