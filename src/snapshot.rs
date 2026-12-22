@@ -7,7 +7,7 @@ use crate::features::ai_limits::ProviderQuota;
 use crate::features::calendar::{CalEvent, Ymd};
 use crate::features::connectors::{Handoff, WidgetAction, WidgetSpec};
 use crate::features::lyrics::{LyricLine, LyricsTrack};
-use crate::features::media::Snapshot as MediaSnap;
+use crate::features::media::{Art, Snapshot as MediaSnap};
 use crate::features::notifications::NotifStatus;
 use crate::features::tempstore::{Payload, Store};
 use crate::render::hero::expanded_art_anchor;
@@ -15,11 +15,15 @@ use crate::render::icons::Icon;
 use crate::render::text::Text;
 use crate::render::{color, matrix, shape, Renderer};
 use crate::ui::views::{ai, calendar, capsule, connector, controls, music, pill, privacy, settings, tray};
-use crate::ui::{expanded_size, fill_rrect, navbar, NavTab, Theme};
+use crate::ui::{draw_art_rrect, expanded_size, navbar, stroke_rrect, NavTab, Theme};
 use crate::window::{CANVAS_H, CANVAS_W};
 use std::path::Path;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1DeviceContext, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+};
+use windows_numerics::Vector2;
 
 const SCALE: f32 = 1.5;
 
@@ -82,6 +86,139 @@ pub fn write_png(path: &Path, w: u32, h: u32, bgra: &[u8]) {
     chunk(&mut png, b"IDAT", &z);
     chunk(&mut png, b"IEND", &[]);
     let _ = std::fs::write(path, png);
+}
+
+/// Synthesizes warm amber-dusk cover artwork for the mock `"Amber Drift"` track.
+fn mock_cover_art() -> Art {
+    const S: u32 = 128;
+    let mut px = vec![0u8; (S * S * 4) as usize];
+    for y in 0..S {
+        let fy = y as f32 / (S - 1) as f32;
+        for x in 0..S {
+            let fx = x as f32 / (S - 1) as f32;
+            // Deep twilight sky transitioning into warm amber horizon & dark reflective sea.
+            let (mut r, mut g, mut b) = if fy < 0.62 {
+                let t = fy / 0.62;
+                let t2 = t * t;
+                (
+                    18.0 + 190.0 * t2,
+                    22.0 + 104.0 * t2,
+                    42.0 + 36.0 * t - 26.0 * t2,
+                )
+            } else {
+                let t = (fy - 0.62) / 0.38;
+                (
+                    138.0 * (1.0 - t * 0.78) + 14.0,
+                    72.0 * (1.0 - t * 0.80) + 14.0,
+                    38.0 * (1.0 - t * 0.50) + 22.0,
+                )
+            };
+            // Warm glowing amber sun disc sitting just above the horizon.
+            let dx = fx - 0.56;
+            let dy = fy - 0.50;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let halo = (-dist * 4.2).exp();
+            r += 96.0 * halo;
+            g += 62.0 * halo;
+            b += 18.0 * halo;
+            if dist < 0.175 {
+                let core = (1.0 - dist / 0.175).powf(0.45);
+                r = r * (1.0 - core) + 252.0 * core;
+                g = g * (1.0 - core) + 210.0 * core;
+                b = b * (1.0 - core) + 112.0 * core;
+            }
+            // Soft shimmer reflection across lower water band.
+            if fy > 0.62 {
+                let refl = (-(fx - 0.56).abs() * 5.5).exp() * (1.0 - (fy - 0.62) / 0.38);
+                let ripple = 0.65 + 0.35 * (fy * 95.0).sin();
+                r += 72.0 * refl * ripple;
+                g += 46.0 * refl * ripple;
+                b += 16.0 * refl * ripple;
+            }
+            let i = ((y * S + x) * 4) as usize;
+            px[i] = b.clamp(0.0, 255.0) as u8;
+            px[i + 1] = g.clamp(0.0, 255.0) as u8;
+            px[i + 2] = r.clamp(0.0, 255.0) as u8;
+            px[i + 3] = 255;
+        }
+    }
+    Art { w: S, h: S, px }
+}
+
+/// Paints a subtle atmospheric slate-dusk desktop backdrop so the obsidian notch ears stand out cleanly.
+fn draw_wallpaper(dc: &ID2D1DeviceContext, w: f32, h: f32) {
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP,
+    };
+    unsafe {
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: color::rgb(0x47515e, 1.0) },
+            D2D1_GRADIENT_STOP { position: 0.55, color: color::rgb(0x3a424e, 1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: color::rgb(0x2c323c, 1.0) },
+        ];
+        if let Ok(col) = dc.CreateGradientStopCollection(
+            &stops,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+            D2D1_EXTEND_MODE_CLAMP,
+            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        ) {
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: 0.0, Y: 0.0 },
+                endPoint: Vector2 { X: w * 0.25, Y: h },
+            };
+            if let Ok(b) = dc.CreateLinearGradientBrush(&props, None, &col) {
+                dc.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }, &b);
+            }
+        }
+        // Subtle warm twilight wash on lower-left + cool blue-slate mist on upper-right.
+        let warm = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: color::rgb(0xa37856, 0.24) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: color::rgb(0xa37856, 0.0) },
+        ];
+        if let Ok(col) = dc.CreateGradientStopCollection(
+            &warm,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+            D2D1_EXTEND_MODE_CLAMP,
+            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        ) {
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: Vector2 { X: w * 0.16, Y: h * 0.92 },
+                gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                radiusX: w * 0.42,
+                radiusY: h * 0.78,
+            };
+            if let Ok(b) = dc.CreateRadialGradientBrush(&props, None, &col) {
+                dc.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }, &b);
+            }
+        }
+        let cool = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: color::rgb(0x7c97b8, 0.20) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: color::rgb(0x7c97b8, 0.0) },
+        ];
+        if let Ok(col) = dc.CreateGradientStopCollection(
+            &cool,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_COLOR_SPACE_SRGB,
+            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+            D2D1_EXTEND_MODE_CLAMP,
+            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        ) {
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: Vector2 { X: w * 0.84, Y: h * 0.20 },
+                gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                radiusX: w * 0.36,
+                radiusY: h * 0.70,
+            };
+            if let Ok(b) = dc.CreateRadialGradientBrush(&props, None, &col) {
+                dc.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }, &b);
+            }
+        }
+    }
 }
 
 fn mock_media() -> MediaSnap {
@@ -190,6 +327,7 @@ pub fn run(dir: &Path) {
     r.commit().expect("blur clear commit");
     let mut text = Text::new().expect("text");
     let m = mock_media();
+    let cover_art = mock_cover_art();
     let lyr = mock_lyrics();
     let provs = mock_providers();
     let today = Ymd { year: 2026, month: 12, day: 21 };
@@ -280,6 +418,7 @@ pub fn run(dir: &Path) {
             };
             let bytes = r.snapshot(pw, ph, SCALE, wall, |dc| {
                 let rr = &r;
+                draw_wallpaper(dc, CANVAS_W, CANVAS_H);
                 let geo = shape::outline(&rr.factory, CANVAS_W * 0.5, ew, eh, shape::EAR, shape::metrics(ew, eh).radius, 10.0)?;
                 unsafe {
                     rr.brush.SetColor(&color::BODY);
@@ -288,7 +427,8 @@ pub fn run(dir: &Path) {
                 let ox = (CANVAS_W - ew) * 0.5;
                 if tab == NavTab::Music {
                     let (ax, ay, asz, arad) = expanded_art_anchor(bulk);
-                    fill_rrect(dc, &rr.brush, CANVAS_W * 0.5 + ax, ay, asz, asz, arad, color::rgb(0x9a5a3c, 1.0));
+                    draw_art_rrect(dc, &cover_art, CANVAS_W * 0.5 + ax, ay, asz, asz, arad);
+                    stroke_rrect(dc, &rr.brush, CANVAS_W * 0.5 + ax, ay, asz, asz, arad, color::HAIRLINE_BRIGHT, 1.0);
                 }
                 unsafe { dc.SetTransform(&matrix(SCALE, SCALE, ox * SCALE, 0.0)) };
                 navbar::draw_main_navbar(
@@ -340,13 +480,14 @@ pub fn run(dir: &Path) {
     for (name, st, clk) in caps {
         let w = capsule::capsule_width(&st);
         let bytes = r.snapshot(pw, 120, SCALE, wall, |dc| {
+            draw_wallpaper(dc, CANVAS_W, 120.0 / SCALE);
             let geo = shape::outline(&r.factory, CANVAS_W * 0.5, w, 34.0, shape::EAR, shape::metrics(w, 34.0).radius, 10.0)?;
             unsafe {
                 r.brush.SetColor(&color::BODY);
                 dc.FillGeometry(&geo, &r.brush, None);
             }
             if matches!(st, capsule::CapsuleState::Music { .. }) {
-                fill_rrect(dc, &r.brush, CANVAS_W * 0.5 - w * 0.5 + 13.0, 7.0, 20.0, 20.0, 10.0, color::rgb(0x9a5a3c, 1.0));
+                draw_art_rrect(dc, &cover_art, CANVAS_W * 0.5 - w * 0.5 + 13.0, 7.0, 20.0, 20.0, 10.0);
             }
             unsafe { dc.SetTransform(&matrix(SCALE, SCALE, CANVAS_W * 0.5 * SCALE, 0.0)) };
             capsule::draw(dc, &r, &mut text, &theme, &st, w, true, clk, (1.0, 0.5), 0.0, Some([0.45, 0.92, 0.70, 0.38]));
@@ -367,6 +508,7 @@ pub fn run(dir: &Path) {
     for (name, p) in pills {
         let (w, h) = p.size();
         let bytes = r.snapshot(pw, 180, SCALE, wall, |dc| {
+            draw_wallpaper(dc, CANVAS_W, 180.0 / SCALE);
             let geo = shape::outline(&r.factory, CANVAS_W * 0.5, w, h, shape::EAR, shape::metrics(w, h).radius, 10.0)?;
             unsafe {
                 r.brush.SetColor(&color::BODY);
